@@ -1,0 +1,89 @@
+# ---- Java / Maven ----
+target/
+!.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+hs_err_pid*
+replay_pid*
+
+# ---- IDE ----
+# IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+# Eclipse
+.settings/
+.classpath
+.project
+# VS Code
+.vscode/
+# NetBeans
+nbproject/private/
+
+# ---- 系统 ----
+.DS_Store
+Thumbs.db
+
+# ---- 日志 ----
+logs/
+*.log
+*.log.gz
+
+# ============================================================================
+# ★ 安全红线：这个仓库会公开（参考 demo 的 Gitee 公开仓库），密钥绝不入库。
+# ============================================================================
+# 本地覆盖配置（放真实数据库密码、API Key）——约定命名 application-local.yml
+src/main/resources/application-local.yml
+src/main/resources/application-local.properties
+src/main/resources/application-prod.yml
+*.pem
+*.key
+*.p12
+*.jks
+.env
+.env.local
+
+# ---- 压测产物 ----
+# ★ 注意：压测"脚本"必须入库（可复现），但"结果"不入库
+#   （结果放压测报告.md 里，作为简历数字的证据）
+jmeter-report/
+*.jtl
+loadtest-results/
+results/
+
+# ---- 本地数据 / 挂载卷 ----
+docker/data/
+docker/logs/
+*.mv.db
+*.trace.db
+
+# ---- 大文件 ----
+# 知识库原始文档（PDF/Word）不入库，只入库 doc_code + 元数据
+src/main/resources/knowledge/*.pdf
+src/main/resources/knowledge/*.docx
+
+# ---- 验证脚本的临时产物 ----
+# cp.txt 是 mvn dependency:build-classpath 生成的绝对路径集合，因人而异，不入库
+scripts/verify/cp.txt
+scripts/verify/java-args.txt
+
+# Local tooling, generated reports and private study material
+/.m2repo/
+/.tmp/
+/.acl-recovery/
+/.probe3/
+/production/
+/smart-appointment-agent-source.zip
+/*.docx
+/*.pdf
+/docs/07-面试复习提纲.md
+/docs/12-简历与面试.md
+.env.*
+!.env.example

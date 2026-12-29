@@ -1,0 +1,207 @@
+# =============================================================================
+#  demo2 应用配置 —— 只放"骨架级"配置，业务参数走 @ConfigurationProperties
+# -----------------------------------------------------------------------------
+#  ⚠️ 绝对不要在这里写任何真实密钥。DeepSeek / 向量库的 API Key 一律走环境变量。
+# =============================================================================
+server:
+  port: 8081
+  tomcat:
+    # 抢号接口是 CPU + Redis 往返型，线程数不宜过大：
+    # 线程数 > 实际并发处理能力只会把请求堆在队列里，P99 反而更差。
+    threads:
+      max: 200
+      min-spare: 20
+    accept-count: 500
+    max-connections: 10000
+
+spring:
+  application:
+    name: demo2-smart-appointment
+  profiles:
+    active: dev
+
+  datasource:
+    url: jdbc:mysql://localhost:3306/smart_appointment?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
+    username: root
+    password: ${MYSQL_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # ★ 坑位：默认 maximum-pool-size=10。抢号是短事务高并发，
+      #   10 个连接会让 200 个 Tomcat 线程排队等连接，QPS 上不去且 P99 抖动极剧烈。
+      #   但也不是越大越好 —— MySQL 服务端 max_connections 与行锁等待都会惩罚连接数。
+      #   经验区间：DB CPU 核数 * 2 ~ 4，配合压测调参（而不是拍脑袋写 100）。
+      maximum-pool-size: 20
+      minimum-idle: 10
+      connection-timeout: 3000
+      # 抢号事务应当极短（一条 UPDATE + 一条 INSERT），超过 3s 基本说明锁等了，早点失败更好
+      validation-timeout: 2000
+      max-lifetime: 1800000
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      # ★★ 不要把 password 写成 ${REDIS_PASSWORD:}：
+      #    占位符缺省值是【空字符串】，而空字符串 ≠ 未配置。
+      #    Redisson 会把空串当成真实密码去发 AUTH ""，
+      #    免密 Redis 直接回 "ERR Client sent AUTH, but no password is set" 并导致启动失败。
+      #    默认不写这一行（= 不认证）；需要密码的 Redis 请在自己的 profile 里显式配置。
+      #    （这是实测踩到的坑：默认配置在本机免密 Redis 上 100% 启动不了。）
+      # password: ${REDIS_PASSWORD}
+      database: 0
+      timeout: 2000ms
+      lettuce:
+        pool:
+          # ★ 不引 commons-pool2 的话，这一段是"配了也不生效"的死配置
+          max-active: 32
+          max-idle: 16
+          min-idle: 8
+          max-wait: 1000ms
+
+  task:
+    scheduling:
+      pool:
+        size: 3
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      retries: 2147483647
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 15000
+        request.timeout.ms: 10000
+        # 队列打满时不要无限阻塞抢号线程：宁可在 outbox 里多躺 200ms
+        max.block.ms: 2000
+        linger.ms: 5
+        batch.size: 16384
+    consumer:
+      group-id: demo2-appointment
+      auto-offset-reset: earliest
+      # ★ 绝不自动提交：自动提交按"时间"提交位点，与业务是否处理成功无关
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        isolation.level: read_committed
+      # ★ 幂等消费：同一 event_id 重复投递不能重复扣款/重复发通知
+      max-poll-records: 50
+    listener:
+      # 手动 ACK（业务成功才提交位点）
+      ack-mode: manual_immediate
+
+  # ---- L1 缓存：Caffeine（进程内）----
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=10000,expireAfterWrite=60s,recordStats
+
+  # ---- AI 层 ----
+  ai:
+    # DeepSeek 兼容 OpenAI 协议：只换 base-url + model，即可复用 OpenAI starter。
+    # 对话客户端兼容服务根地址和已带 /v1 的地址。
+    openai:
+      base-url: ${AI_BASE_URL:https://api.deepseek.com}
+      api-key: ${DEEPSEEK_API_KEY}
+      chat:
+        options:
+          model: ${AI_CHAT_MODEL:deepseek-chat}
+          temperature: 0.2          # 导诊/预约是"要正确"而不是"要创意"，温度必须压低
+          max-tokens: 2048
+      # ★★ 最重要的坑位：DeepSeek 官方不提供 Embedding 接口。
+      #   把 embedding 也指向 DeepSeek 会在 RAG 第一次检索时 404。
+      #   这里默认指向硅基流动/百炼等兼容 OpenAI 协议的 embedding 服务，
+      #   维度必须与 t_knowledge_doc.embedding_model 记录的一致（换模型必须全量重灌）。
+      embedding:
+        options:
+          model: ${AI_EMBEDDING_MODEL:BAAI/bge-m3}
+    vectorstore:
+      redis:
+        # ★ 破坏性变更：Spring AI 1.0 起默认 false，不开这个 RAG 会在第一次写入时报索引不存在
+        initialize-schema: true
+        index-name: demo2-knowledge-index
+        prefix: "demo2:kb:"
+
+# ---- 业务自定义配置 ----
+demo2:
+  agent:
+    enabled: ${AGENT_ENABLED:false}
+    read-timeout-ms: ${AGENT_READ_TIMEOUT_MS:15000}
+  # ---- 安全 ----
+  security:
+    # ★★ 生产必须为 false：true 时允许用客户端自带的 X-User-Id 头当身份，
+    #    任何人伪造一个 id 就能冒充别人。仅本地演示可开。
+    trust-header-identity: false
+  jwt:
+    # ★ HS256 要求密钥 >= 32 字节，否则 jjwt 抛 WeakKeyException
+    secret: ${JWT_SECRET}
+    ttl-minutes: 120
+    # 演示用的 token 签发接口，生产必须关闭
+    dev-token-enabled: false
+  booking:
+    # MYSQL 为原始基线，READ_FIRST 先做无锁满号检查，LUA 使用短期 Redis 预扣。
+    admission: ${BOOKING_ADMISSION:READ_FIRST}
+    # 抢号成功后「待确认」超时时间；超时未确认 → 延时任务取消并归还号源
+    # ★ 联调时改成 1 分钟，就能在几十秒内看到取消链路跑通，不用等 15 分钟
+    confirm-timeout-minutes: ${BOOKING_CONFIRM_TIMEOUT_MINUTES:15}
+    # 每批从 ZSet 取多少条（必须限量，否则一次拉全部会打爆内存与 DB）
+    delay-cancel-batch-size: 100
+    # 压测/调链路时置 false，避免短信线程池占用干扰指标
+    notify-enabled: ${BOOKING_NOTIFY_ENABLED:true}
+    delay-cancel:
+      enabled: true
+      poll-interval-ms: 1000
+      initial-delay-ms: 5000
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.itzile.demo2.**.entity
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+      # ★★ 逻辑删除用"哨兵值"，不用 NULL。这是本项目最容易写错、后果最严重的一处（已实测）。
+      #   实体上配：@TableLogic(value = "1970-01-01 00:00:00.000", delval = "now(3)")
+      #   原因：MySQL 唯一索引【不对 NULL 去重】。若 deleted_at 可空、用 NULL 表未删除，
+      #        则所有活跃行的 (phone, NULL) 组合都算互不相同 →
+      #        uk_phone / uk_user_schedule 对活跃行【整体失效】，
+      #        同一手机号可重复注册、同一用户可对同排期重复占号，且【不报任何错】。
+      #   详见 docs/03 第一节的实测矩阵。
+      logic-delete-field: deletedAt
+      logic-not-delete-value: "1970-01-01 00:00:00.000"
+      logic-delete-value: "now(3)"
+      table-underline: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics   # ★ actuator 绝不能对公网全开，生产要收敛
+  endpoint:
+    health:
+      show-details: when_authorized
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      # ★ 分位数必须从 /actuator/prometheus 看；/actuator/metrics/{name} 只有 COUNT/TOTAL_TIME/MAX。
+      #   另外：客户端 percentiles 与 percentiles-histogram 不能同时开（同一指标名下会被静默丢弃），
+      #   单实例看客户端分位数就开 percentiles，要跨实例聚合再换成 histogram。
+      percentiles:
+        http.server.requests: 0.5,0.95,0.99
+        booking.grab: 0.5,0.95,0.99
+        ai.chat.guard: 0.5,0.95,0.99
+
+logging:
+  pattern:
+    # ★ traceId 是排查"AI 到底调了什么、为什么这个用户抢号失败"的唯一线索，
+    #   必须在所有日志（含异步线程池、Kafka 消费线程）里都能看到。
+    console: "%d{HH:mm:ss.SSS} [%thread] [%X{traceId:-}] %-5level %logger{36} - %msg%n"
+  level:
+    com.itzile.demo2: debug
+    org.springframework.kafka: warn

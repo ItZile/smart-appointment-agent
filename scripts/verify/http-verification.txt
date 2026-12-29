@@ -1,0 +1,12 @@
+CHECK auth=401 rate=429 owner=1005 confirm_cancel=ok
+BURST 0,200,200,20,180,0,16.98,611.56,327.03,340.71,562.62,595.88,197
+CHECK round=0 db=20 orders=20 zset=20 sent=20 notices=20 lagMs=712.69
+BURST 1,200,200,20,180,0,47.83,526.33,379.99,258.15,474.40,497.52,200
+CHECK round=1 db=20 orders=20 zset=20 sent=20 notices=20 lagMs=779.02
+BURST 2,200,199,20,180,0,41.82,417.65,478.87,252.15,370.41,393.12,198
+CHECK round=2 db=20 orders=20 zset=20 sent=20 notices=20 lagMs=802.09
+BURST 3,200,200,20,180,0,31.67,349.85,571.68,242.79,313.68,334.92,199
+CHECK round=3 db=20 orders=20 zset=20 sent=20 notices=20 lagMs=1021.08
+CHECK confirmed=8 expired=12 refilled=12 booked=20 extra=1001
+CHECK consumer_restart=ok lost_zset=ok outbox_rollback=ok
+CHECK final events=117 sent=117 receipts=117

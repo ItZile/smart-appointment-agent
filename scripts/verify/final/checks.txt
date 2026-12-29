@@ -1,0 +1,18 @@
+CHECK junit=6 skipped=0 PASS
+CHECK auth=401 rate=429 owner=1005 confirm_cancel=ok
+BURST 0,200,200,20,180,0,13.05,553.05,361.63,373.49,507.79,538.63,195
+CHECK round=0 db=20 orders=20 zset=20 sent=20 notices=20 lagMs=700.58
+BURST 1,200,198,20,180,0,33.48,331.99,602.43,181.00,312.84,325.17,196
+CHECK round=1 db=20 orders=20 zset=20 sent=20 notices=20 lagMs=889.11
+BURST 2,200,199,20,180,0,30.02,347.17,576.09,219.47,308.13,326.27,197
+CHECK round=2 db=20 orders=20 zset=20 sent=20 notices=20 lagMs=1001.86
+BURST 3,200,197,20,180,0,36.99,295.69,676.40,155.12,268.20,278.03,196
+CHECK round=3 db=20 orders=20 zset=20 sent=20 notices=20 lagMs=1001.97
+CHECK confirmed=8 expired=12 refilled=12 booked=20 extra=1001
+CHECK consumer_restart=ok lost_zset=ok outbox_rollback=ok
+CHECK final events=117 sent=117 receipts=117
+CHECK disabled model requests=0 PASS
+CHECK intent=BOOK partial out-of-order isolation beyond-window invalid-date correction reset stale-commit PASS
+CHECK auth validation chat history isolation tools schedule=20 empty malformed unknown fallback window=5 orders=0 PASS
+CHECK lookup=ok manual-key-reuse=400 PASS
+CHECK select ownership tamper reset price-change sold-out expiry replay source=3 orders=1 booked=1 PENDING->CONFIRMED PASS

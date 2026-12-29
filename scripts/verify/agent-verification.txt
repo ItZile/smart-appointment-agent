@@ -1,0 +1,4 @@
+CHECK disabled model requests=0 PASS
+CHECK intent=BOOK partial out-of-order isolation beyond-window invalid-date correction reset stale-commit PASS
+CHECK auth validation chat history isolation tools schedule=20 empty malformed unknown fallback window=5 orders=0 PASS
+CHECK select ownership tamper reset price-change sold-out expiry replay source=3 orders=1 booked=1 PENDING->CONFIRMED PASS

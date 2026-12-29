@@ -1,0 +1,257 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!--
+      ============================================================================
+      demo2 —— 智能预约与导诊 Agent 系统
+      ============================================================================
+      版本坐标系（动任何一个版本前，先读这里，再去 docs/04-设计理由与避坑清单.md）
+
+        Java 17
+          └── Spring Boot 3.5.9（parent）
+                ├── Spring AI 1.0.9     官方支持矩阵：Spring Boot 3.4.x / 3.5.x
+                ├── MyBatis-Plus 3.5.17 （3.5.9 起自身对齐到 Boot 3.5.x；★3.5.9 起拆出 jsqlparser 模块）
+                ├── Redisson 3.52.0     （内部 redisson-spring-data-35 ↔ Boot 3.5）
+                ├── Resilience4j 2.4.0  （2.x 起与 Boot 版本脱钩，不要引 boot4 那个 artifact）
+                ├── spring-kafka         版本由 Boot BOM 托管（3.5.x → spring-kafka 3.3.x），不写 version
+                └── jjwt 0.12.7         （★0.12.x 的 API 与 0.11.x 不兼容，代码不能照抄老教程）
+
+      ⛔ 红线：不要把 Spring AI 升到 2.x —— 2.x 只支持 Spring Boot 4.x，会直接把工程带崩。
+      ⛔ 红线：不要把 Boot 降到 3.3.x 再引 Spring AI 1.0.x —— 能编译，但不在官方支持矩阵内，属于"能跑但没保险"。
+      ============================================================================
+    -->
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.5.9</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.itzile</groupId>
+    <artifactId>demo2</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <name>Smart Appointment Agent</name>
+    <description>智能预约与导诊 Agent 系统（高并发抢号 + RAG 知识库 + Function Calling Agent）</description>
+
+    <properties>
+        <java.version>17</java.version>
+        <!-- 自管版本（Boot BOM 不托管的那些），集中在这里，禁止在 dependency 里散落 <version> -->
+        <spring-ai.version>1.0.9</spring-ai.version>
+        <mybatis-plus.version>3.5.17</mybatis-plus.version>
+        <redisson.version>3.52.0</redisson.version>
+        <resilience4j.version>2.4.0</resilience4j.version>
+        <jjwt.version>0.12.7</jjwt.version>
+        <springdoc.version>2.8.17</springdoc.version>
+    </properties>
+
+    <!-- Spring AI BOM 必须放在这里；只 import BOM，下面 starter 不写 version -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-bom</artifactId>
+                <version>${spring-ai.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+
+        <!-- ==================== Web / 基础 ==================== -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <!-- 参数校验：Agent 工具入口的参数全部来自大模型，必须校验 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+        <!-- AOP：耗时埋点 / 分布式锁 / 幂等注解的切面实现 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
+        <!-- Actuator + Prometheus：高并发链路的可观测性（QPS、P99、限流命中率） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
+        <!-- ==================== 持久层 ==================== -->
+        <!--
+          ★ 坑位：MyBatis-Plus 3.5.9 把 JSqlParser 拆成了独立模块。
+            用到 PaginationInnerInterceptor（分页）或乐观锁/防全表更新插件时，
+            必须额外引入 mybatis-plus-jsqlparser，否则分页静默失效或直接 ClassNotFoundException。
+        -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+            <version>${mybatis-plus.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-jsqlparser</artifactId>
+            <version>${mybatis-plus.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!-- ==================== 缓存层 ==================== -->
+        <!-- L1：Caffeine（进程内，纳秒级，只放热点只读数据；号源余量绝不放这里做决策依据） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-cache</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
+        <!-- L2：Redis（Lettuce 客户端，业务缓存/ZSet 队列/分布式去重） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+        <!-- Lettuce 连接池需要 commons-pool2，不引就是"配了 pool 也不生效" -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-pool2</artifactId>
+        </dependency>
+        <!--
+          ★★ 终检移除：redisson-spring-boot-starter。
+
+          之前引入它是计划给"管理端改排期/停诊"做分布式锁，但**最终没有任何代码使用它**
+          （全仓库 grep 只有注释提到 Redisson）。留着会带来三个问题：
+            1) 面试被问"你哪里用了 Redisson"答不上来，等于自曝依赖是抄来的；
+            2) 它的 redisson-spring-data-35 会替换掉 Redis 连接工厂，增加启动期的隐式耦合；
+            3) 无用的依赖会扩大攻击面与包体积。
+
+          抢号链路本来就是 Lua 原子预扣 + DB 条件更新，**不需要分布式锁**（见 docs/04）。
+          将来真要做管理端锁，再按需引入并写清用途。
+        -->
+
+        <!-- ==================== 消息队列（削峰 / 最终一致） ==================== -->
+        <!-- Boot 3.5 没有 spring-boot-starter-kafka 这个 artifact，正确坐标就是 spring-kafka -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+        </dependency>
+
+        <!-- ==================== 稳定性护栏 ==================== -->
+        <!-- 熔断/舱壁/重试/超时，装饰 Agent 与大模型调用 -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-spring-boot3</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+
+        <!-- ==================== AI 层（Spring AI） ==================== -->
+        <!--
+          Chat 模型：DeepSeek 走 OpenAI 兼容协议，所以用 openai starter + 改 base-url，
+          不需要额外引 spring-ai-starter-model-deepseek（那是官方 DeepSeek 专有封装）。
+
+          ⚠️ 但 DeepSeek 不提供 Embedding 接口。RAG 的向量化必须另外选一家：
+             - 本地 ONNX：spring-ai-starter-model-transformers（零成本、无需 key，推荐自练）
+             - 或阿里百炼 text-embedding-v3 / 智谱 embedding-3 等
+             选型结论写进 docs/04，别踩"以为一个 key 能搞定全链路"的坑。
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-model-openai</artifactId>
+        </dependency>
+        <!-- 向量库：Redis Stack（RediSearch + RedisJSON），和业务 Redis 同一进程、不同 index/prefix -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-vector-store-redis</artifactId>
+        </dependency>
+        <!-- QuestionAnswerAdvisor：RAG 检索增强的 Advisor，ChatClient 一行挂载 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-advisors-vector-store</artifactId>
+        </dependency>
+        <!--
+          ★ 坑位（已用 mvn dependency:tree 实测确认）：spring-ai-redis-store 1.0.9 会带
+            redis.clients:jedis:6.0.0，而 Boot 默认用 Lettuce。
+            结果是一个进程里同时存在三个 Redis 客户端：
+              Lettuce（业务缓存）/ Redisson（锁与去重）/ Jedis（只给向量库）。
+            能跑，但连接数要算三份 —— 见 docs/04「Redis 客户端三件套」。
+        -->
+
+        <!-- ==================== 鉴权 ==================== -->
+        <!-- ★ 坑位：0.12.x API 变了。Jwts.parser().verifyWith(SecretKey)，不再是 setSigningKey(String) -->
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-api</artifactId>
+            <version>${jjwt.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-impl</artifactId>
+            <version>${jjwt.version}</version>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-jackson</artifactId>
+            <version>${jjwt.version}</version>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!-- ==================== 开发期辅助 ==================== -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <!-- OpenAPI UI（不要把 actuator 端点暴露给公网；swagger 只在 dev profile 开） -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>${springdoc.version}</version>
+        </dependency>
+
+        <!-- ==================== 测试 ==================== -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- 并发抢号的核心单测要能"多线程真抢"，这是后续压测脚本的基础 -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <excludes>
+                        <exclude>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                        </exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

@@ -1,0 +1,73 @@
+name: Java verification
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Shanghai
+      DEMO2_TEST_PORT: 3306
+      DEMO2_TEST_REDIS_PORT: 6379
+      DEMO2_TEST_PASSWORD: ci-only-mysql
+      DEMO2_TEST_REDIS_PASSWORD: ci-only-redis
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-only-mysql
+          MYSQL_ROOT_HOST: '%'
+          TZ: Asia/Shanghai
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Prepare ephemeral test databases
+        run: |
+          docker run -d --name test-redis -p 127.0.0.1:6379:6379 redis:7-alpine redis-server --requirepass "$DEMO2_TEST_REDIS_PASSWORD"
+          export MYSQL_PWD="$DEMO2_TEST_PASSWORD"
+          for db in demo2_phase2_test demo2_agent_test demo2_http_test; do
+            sed "s/smart_appointment/$db/g" src/main/resources/sql/schema.sql | mysql -h 127.0.0.1 -u root
+          done
+      - name: Run JUnit with MySQL, Redis and embedded Kafka
+        run: mvn -B -ntp verify dependency:build-classpath -Dmdep.outputFile=target/verify.cp -DincludeScope=test
+      - name: Check the public demo from an empty database
+        env:
+          MYSQL_PASSWORD: ci-only-mysql
+          SPRING_DATA_REDIS_PASSWORD: ci-only-redis
+          SPRING_DATA_REDIS_DATABASE: 3
+        run: |
+          docker compose -f docker/docker-compose.yml config --quiet
+          export MYSQL_PWD="$MYSQL_PASSWORD"
+          mysql -h 127.0.0.1 -u root < src/main/resources/sql/schema.sql
+          for attempt in 1 2; do
+            mysql -h 127.0.0.1 -u root < docker/demo-schedule.sql
+          done
+          java -jar target/demo2-*.jar --spring.profiles.active=demo --spring.kafka.admin.auto-create=false > target/demo.log 2>&1 &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            kill -0 "$app" || { tail -40 target/demo.log; exit 1; }
+            if curl -fsS http://127.0.0.1:8081/v3/api-docs >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          pwsh -NoProfile -File scripts/demo/booking-smoke.ps1
+          test "$(mysql -h 127.0.0.1 -u root -Nse 'SELECT COUNT(*) FROM smart_appointment.t_schedule')" = 1
+          test "$(mysql -h 127.0.0.1 -u root -Nse 'SELECT SUM(booked_slots) FROM smart_appointment.t_schedule')" = 0
+      - name: Verify both HTTP entry points
+        run: |
+          cp="target/classes:target/test-classes:$(cat target/verify.cp)"
+          javac -encoding UTF-8 -proc:none -cp "$cp" -d target/test-classes scripts/verify/{AgentHttpCheck,BookingHttpCheck}.java
+          java -Dspring.data.redis.database=1 -cp "$cp" AgentHttpCheck disabled
+          java -Dspring.data.redis.database=1 -cp "$cp" AgentHttpCheck
+          java -Dspring.data.redis.database=2 -cp "$cp" BookingHttpCheck

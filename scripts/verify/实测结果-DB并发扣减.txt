@@ -1,0 +1,17 @@
+>> 已连接 MySQL: 8.0.46
+>> schema.sql 执行: 成功 17 失败 0
+>> 排期 id=1，总号源=10，并发线程=50
+
+===== 结果 =====
+   affected==1（抢到） : 10
+   affected==0（没号） : 40
+   异常线程            : 0
+   t_schedule.booked_slots : 10
+   总耗时 : 88 ms
+   [通过] 成功次数恰好等于总号源 10（不超卖）
+   [通过] 没有少卖（booked_slots == 10）
+   [通过] booked_slots 未超过 total_slots
+   [通过] 无异常线程
+   [通过] 成功 + 没号 + 异常 == 总线程数
+
+== 已清理测试库 demo2_grab_verify ；失败项 0 ==
