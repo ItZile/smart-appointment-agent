@@ -6,9 +6,9 @@
 
 [本地运行](#本地运行) · [接口与运维](docs/交易接口与运维.md) · [架构与时序图](docs/12-架构与回归验收.md) · [回归测试](scripts/verify/final/README.md)
 
-![本地四轮查号、重复占号与订单状态变化的接口报告](docs/images/agent-demo.png)
+![青禾门诊预约首页](docs/images/clinic-desktop.png)
 
-截图来自[本地联调脚本](scripts/demo/agent-demo.py)生成的 HTTP 报告。模型的工具调用由脚本模拟，追问、排期余量、订单状态均由后端返回。使用合成数据，无需模型密钥。
+本地演示提供[桌面和手机共用的网页](src/main/resources/clinic/index.html)，由 Spring Boot 直接提供，无需安装 Node.js。可查看[手机布局](docs/images/clinic-mobile.png)。
 
 ## 一次预约如何完成
 
@@ -49,10 +49,14 @@ docker compose -f docker/docker-compose.yml up -d --wait mysql redis
 mvn spring-boot:run "-Dspring-boot.run.profiles=demo"
 ```
 
-首次初始化会写入医生、科室和明天上午 9 点的 20 个号。数据目录已有内容时 Docker 不会重新执行初始化。如需为新的一天添加演示排期，可在同一环境执行以下命令，已有排期不会被重置。
+启动后打开 [青禾门诊](http://127.0.0.1:8081/)，选择医生和时段，核对信息后点击“确认占号”。在 1 分钟内确认预约，或等待超时回收。在“我的预约”可以查看最近 30 条记录并取消预约。浏览器标签页使用临时演示身份，刷新保留身份，关闭标签页后重新访问可能切换用户。请只使用合成数据。
+
+默认未启用大模型，导诊窗口会提示切换至本地关键词查号，可输入“明天上午内科”。接入模型后，预约意图对应的候选排期需先获取服务端确认凭证。页面与演示身份接口仅供本机 `demo` 环境使用。
+
+首次启动 Compose 会运行[网页演示排期](docker/demo-web.sql)，为三位医生生成未来七天的上午和下午号源，其中包括明天上午 9 点的 20 个内科号。已有数据卷不会再次初始化。使用新版 Compose 重新启动后，可在第二个终端补齐排班，已有库存不变。手动搭建时也可直接导入该 SQL。
 
 ```powershell
-docker compose -f docker/docker-compose.yml exec mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "source /docker-entrypoint-initdb.d/02-demo-schedule.sql"'
+docker compose -f docker/docker-compose.yml exec mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "source /docker-entrypoint-initdb.d/03-demo-web.sql"'
 ```
 
 ### 2 在第二个终端验证预约
@@ -65,7 +69,11 @@ docker compose -f docker/docker-compose.yml exec mysql sh -c 'MYSQL_PWD="$MYSQL_
 
 可在 [Swagger UI](http://127.0.0.1:8081/swagger-ui/index.html) 查看接口。停止应用后执行 `docker compose -f docker/docker-compose.yml stop` 即可停用本地依赖。
 
-### 3 复现截图中的多轮预约
+### 3 复现多轮预约接口报告
+
+![本地四轮查号、重复占号与订单状态变化的接口报告](docs/images/agent-demo.png)
+
+上图由[本地联调脚本](scripts/demo/agent-demo.py)生成。脚本模拟工具调用，追问、排期余量和订单状态由后端返回，无需模型密钥。
 
 保持演示数据库和 Redis 运行，停止原应用。在设置过 `MYSQL_PASSWORD` 的终端执行以下命令。请使用独立演示库，并确认已导入明天的排期。
 

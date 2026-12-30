@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -16,6 +17,23 @@ import java.util.List;
  */
 @Mapper
 public interface ScheduleMapper extends BaseMapper<Schedule> {
+
+    record ClinicRow(long doctorId, String doctorName, int title, String specialty, String deptName,
+                     String location, Long scheduleId, String slotStart, BigDecimal price,
+                     Integer remain) {}
+
+    // 保留当天没有排班的医生，区分未排班与已约满。
+    @Select("""
+            SELECT d.id, d.doctor_name, d.title, d.specialty, dp.dept_name, dp.location,
+                   s.id AS schedule_id, DATE_FORMAT(s.slot_start, '%Y-%m-%dT%H:%i:%s') AS slot_start,
+                   s.price, CASE WHEN s.status=3 THEN 0 ELSE s.total_slots - s.booked_slots END AS remain
+              FROM t_doctor d JOIN t_department dp ON dp.id=d.department_id
+              LEFT JOIN t_schedule s ON s.doctor_id=d.id AND s.department_id=dp.id
+               AND s.work_date=#{day} AND s.status IN (1,3) AND s.slot_start>NOW(3)
+             WHERE d.consult_status=1 AND dp.status=1 AND d.deleted_at='1970-01-01 00:00:00.000'
+             ORDER BY d.id,s.slot_start
+            """)
+    List<ClinicRow> clinic(@Param("day") LocalDate day);
 
     @Select("SELECT total_slots-booked_slots FROM t_schedule WHERE id=#{sid}")
     Integer remaining(Long sid);

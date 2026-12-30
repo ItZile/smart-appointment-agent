@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 530 260" fill="none">
+<defs>
+ <radialGradient id="shell" cx=".37" cy=".24" r=".8">
+  <stop stop-color="#fff"/><stop offset=".54" stop-color="#fbffff"/><stop offset=".78" stop-color="#dbefee"/><stop offset=".94" stop-color="#abcfd5"/><stop offset="1" stop-color="#86b4c4"/>
+ </radialGradient>
+ <linearGradient id="turq" x2=".65" y2="1">
+  <stop stop-color="#acfff5"/><stop offset=".38" stop-color="#4de4d0"/><stop offset=".74" stop-color="#0ab39f"/><stop offset="1" stop-color="#008883"/>
+ </linearGradient>
+ <linearGradient id="glass" x2=".25" y2="1">
+  <stop stop-color="#326579"/><stop offset=".46" stop-color="#103a50"/><stop offset="1" stop-color="#082438"/>
+ </linearGradient>
+ <linearGradient id="tube"><stop stop-color="#597e91"/><stop offset=".6" stop-color="#285168"/><stop offset="1" stop-color="#42778a"/></linearGradient>
+ <filter id="shade" x="-60%" y="-60%" width="230%" height="240%"><feDropShadow dx="0" dy="9" stdDeviation="8" flood-color="#2e9288" flood-opacity=".21"/></filter>
+ <filter id="lit" x="-70%" y="-70%" width="240%" height="240%"><feGaussianBlur stdDeviation="3"/></filter>
+ <path id="cross" d="M-8-18Q-8-22-4-22H4Q8-22 8-18V-8H18Q22-8 22-4V4Q22 8 18 8H8V18Q8 22 4 22H-4Q-8 22-8 18V8H-18Q-22 8-22 4V-4Q-22-8-18-8H-8Z"/>
+ <path id="star" d="M0-14Q2-2 13 0Q2 2 0 14Q-2 2-13 0Q-2-2 0-14Z" fill="#fff"/>
+</defs>
+<circle cx="291" cy="215" r="203" fill="#fff" opacity=".22"/>
+<circle cx="291" cy="215" r="229" stroke="#fff" stroke-opacity=".55" stroke-width="1.4"/>
+<path d="M0 170H59L69 152 83 191 100 135 114 170H420L437 143 452 194 466 114 481 170H530" stroke="#fff" stroke-opacity=".69" stroke-width="3" stroke-linejoin="round"/>
+<use href="#star" x="158" y="41"/><use href="#star" x="407" y="133"/>
+<g filter="url(#shade)" transform="translate(443 61) rotate(17) scale(1.19)">
+ <use href="#cross" x="3" y="4" fill="#3cc0ad"/><use href="#cross" fill="url(#turq)" stroke="#9cfbea"/>
+</g>
+<g filter="url(#shade)" transform="translate(72 87) rotate(-22) scale(.78)">
+ <use href="#cross" x="-1" y="4" fill="#90d9d3"/><use href="#cross" fill="white"/>
+</g>
+<g transform="translate(445 226) rotate(-39)" filter="url(#shade)">
+ <rect x="-32" y="-14" width="64" height="28" rx="14" fill="url(#shell)"/>
+ <path d="M-1-14H18A14 14 0 0 1 18 14H-1Z" fill="url(#turq)"/>
+ <path d="M-20-8H17" stroke="white" stroke-opacity=".65" stroke-width="4" stroke-linecap="round"/>
+</g>
+<g filter="url(#shade)">
+ <!-- Rounded body and waving hand -->
+ <path d="M327 212Q371 191 388 246Q397 282 366 289Z" fill="url(#shell)"/>
+ <path d="M224 221Q185 245 167 209L138 222Q155 279 221 260Z" fill="url(#shell)"/>
+ <g transform="translate(149 187) rotate(-24)">
+   <rect x="-15" y="22" width="37" height="19" rx="9" fill="url(#turq)"/>
+   <rect x="-27" y="-31" width="15" height="44" rx="8" fill="url(#shell)" transform="rotate(-9 -27 -31)"/>
+   <rect x="-10" y="-44" width="17" height="50" rx="9" fill="url(#shell)"/>
+   <rect x="12" y="-37" width="16" height="46" rx="9" fill="url(#shell)" transform="rotate(9 12 -37)"/>
+   <rect x="-27" y="-15" width="51" height="46" rx="21" fill="url(#shell)"/>
+   <rect x="21" y="-15" width="17" height="35" rx="10" fill="url(#shell)" transform="rotate(33 27 1)"/>
+ </g>
+ <path d="M96 194q-12-10-13-26m19 17q-7-7-8-16" stroke="#28b9aa" stroke-width="4" stroke-linecap="round"/>
+ <rect x="201" y="183" width="152" height="153" rx="65" fill="url(#shell)"/>
+ <path d="M236 189Q274 232 314 189" fill="none" stroke="#14bba9" stroke-width="10"/>
+ <g stroke="url(#tube)" stroke-width="6" stroke-linecap="round">
+   <path d="M239 192Q211 203 223 249M312 190Q349 221 320 250"/>
+   <path d="M209 268Q207 238 225 240Q241 242 240 266"/>
+ </g>
+ <circle cx="319" cy="247" r="15" fill="#3b7386"/><circle cx="317" cy="245" r="12" fill="url(#shell)"/><circle cx="317" cy="245" r="8" fill="url(#turq)"/>
+ <use href="#cross" transform="translate(273 245) scale(.44)" fill="url(#turq)"/>
+ <ellipse cx="274" cy="193" rx="56" ry="9" fill="#255967" opacity=".3" filter="url(#lit)"/>
+ <g transform="rotate(7 274 121)">
+  <rect x="269" y="17" width="9" height="35" rx="5" fill="#79b5bc"/>
+  <circle cx="273" cy="17" r="13" fill="url(#turq)"/><circle cx="269" cy="12" r="4" fill="#fff" opacity=".75"/>
+  <rect x="165" y="92" width="43" height="62" rx="21" fill="url(#turq)"/>
+  <rect x="176" y="34" width="200" height="160" rx="76" fill="url(#shell)" stroke="#fff" stroke-opacity=".7" stroke-width="2"/>
+  <path d="M196 80C212 50 236 43 271 43" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+  <rect x="346" y="87" width="43" height="67" rx="21" fill="url(#turq)"/>
+  <ellipse cx="380" cy="118" rx="12" ry="25" fill="url(#shell)"/>
+  <rect x="187" y="72" width="158" height="104" rx="49" fill="#a6cbd3"/>
+  <rect x="189" y="75" width="154" height="98" rx="48" fill="url(#glass)"/>
+  <path d="M203 102Q213 82 241 82H282Q223 91 203 125Z" fill="white" opacity=".1"/>
+  <use href="#cross" transform="translate(269 54) scale(.54)" fill="url(#turq)"/>
+  <g fill="#54ffea">
+    <rect x="220" y="104" width="14" height="27" rx="7"/><rect x="291" y="104" width="14" height="27" rx="7"/>
+    <path d="M251 136Q262 151 274 136" stroke="#54ffea" stroke-width="5" fill="none" stroke-linecap="round"/>
+  </g>
+  <g fill="#7fffee" opacity=".5" filter="url(#lit)">
+    <rect x="221" y="104" width="12" height="27" rx="6"/><rect x="292" y="104" width="12" height="27" rx="6"/>
+  </g>
+  <g fill="#ffb3ae"><ellipse cx="216" cy="139" rx="8" ry="4"/><ellipse cx="308" cy="139" rx="8" ry="4"/></g>
+ </g>
+</g>
+</svg>

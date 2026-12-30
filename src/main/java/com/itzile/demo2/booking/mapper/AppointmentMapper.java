@@ -87,11 +87,16 @@ public interface AppointmentMapper {
                   int status, LocalDateTime deadline, LocalDateTime confirmedAt,
                   LocalDateTime cancelledAt, String reason, String expiryToken) {}
 
-    String OWN_ORDER = """
+    String USER_ORDERS = """
             SELECT appointment_no,schedule_id,department_name,doctor_name,slot_start,status,
                    confirm_deadline,confirmed_at,cancel_time,cancel_reason,expiry_token
-              FROM t_appointment WHERE appointment_no=#{no} AND user_id=#{uid}
+              FROM t_appointment WHERE user_id=#{uid}
             """;
+
+    String OWN_ORDER = USER_ORDERS + " AND appointment_no=#{no}";
+
+    @Select(USER_ORDERS + " ORDER BY id DESC LIMIT 30")
+    List<Detail> recent(@Param("uid") Long uid);
 
     @Select(OWN_ORDER)
     Detail detail(@Param("uid") Long uid, @Param("no") String no);

@@ -23,6 +23,7 @@ services:
       # 首次启动自动执行建表脚本（容器初始化只在数据卷为空时跑一次）
       - ../src/main/resources/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./demo-schedule.sql:/docker-entrypoint-initdb.d/02-demo-schedule.sql:ro
+      - ./demo-web.sql:/docker-entrypoint-initdb.d/03-demo-web.sql:ro
     healthcheck:
       test: [ "CMD", "mysqladmin", "ping", "-h", "127.0.0.1" ]
       interval: 10s

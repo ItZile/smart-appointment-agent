@@ -18,6 +18,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import static com.itzile.demo2.booking.domain.AppointmentStatus.*;
+import java.util.List;
 import java.util.UUID;
 
 /** 占号和释放都先锁排期，再修改订单。事务内只访问 MySQL。 */
@@ -77,6 +78,12 @@ public class BookingTransactions {
         requireOne(orders.appendEvent(no, sid, userId, "HELD"), "占号事件写入失败");
         return new GrabResult(no, sid, AppointmentStatus.PENDING,
                 deadline.atZone(ZONE).toOffsetDateTime(), now.atZone(ZONE).toOffsetDateTime(), false);
+    }
+
+    public List<AppointmentDetail> recent(Long uid) {
+        var rows = orders.recent(uid);
+        var now = orders.databaseTime();
+        return rows.stream().map(row -> view(row, now)).toList();
     }
 
     public AppointmentDetail detail(Long uid, String no) {

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>青禾门诊 · 预约挂号</title>
+  <link rel="icon" href="logo.svg">
+  <link rel="stylesheet" href="clinic.css">
+  <script defer src="avatars.js"></script>
+  <script defer src="clinic.js"></script>
+</head>
+<body>
+  <header><div class="wrap top">
+    <a href="#home" class="brand"><img src="logo.svg" alt="">青禾门诊</a>
+    <nav aria-label="主导航">
+      <a href="#home" id="homeLink" class="active"><i data-icon="calendar"></i>预约挂号</a>
+      <button id="chatLink"><i data-icon="spark"></i>智能导诊</button>
+      <a href="#orders" id="ordersLink"><i data-icon="list"></i>我的预约</a>
+    </nav>
+    <button id="account"><i data-icon="user"></i>演示用户<i data-icon="down"></i></button>
+  </div></header>
+  <main class="wrap">
+    <section id="home">
+      <section class="hero">
+        <img src="assistant.svg" class="robot" alt="">
+        <h1>您好，我是小禾<span>智能导诊助手</span></h1>
+        <p>告诉我您想看的科室、医生或时间，我来帮您查找号源。</p>
+        <form class="composer" id="ask">
+          <i data-icon="spark"></i><input aria-label="输入就诊需求" maxlength="1000" placeholder="例如：想挂明天上午的内科号" required>
+          <button aria-label="发送就诊需求"><i data-icon="up"></i></button>
+        </form>
+        <div id="suggestions"><small>试试问我</small><button>明天内科有号吗？</button><button>查一下骨科排班</button><button>我想挂儿科</button></div>
+      </section>
+      <div class="sectionTitle">
+        <h2>预约挂号</h2>
+        <label class="search"><i data-icon="search"></i><input type="search" id="search" placeholder="搜索医生、科室或擅长领域" aria-label="搜索医生、科室或擅长领域"></label>
+      </div>
+      <section class="filters" aria-label="筛选排班">
+        <div class="line"><strong><i data-icon="grid"></i>科室</strong><div id="departments"></div></div>
+        <div class="line dates"><strong><i data-icon="calendar"></i>日期</strong>
+          <button id="prev" aria-label="前一天"><i data-icon="left"></i></button>
+          <div id="days"></div>
+          <button id="next" aria-label="后一天"><i data-icon="right"></i></button>
+        </div>
+      </section>
+      <div class="results"><h3>出诊医生 <span id="count"></span></h3>
+        <label class="toggle">仅看有号<input type="checkbox" id="available" role="switch"></label>
+      </div>
+      <div id="cards" aria-live="polite"></div>
+    </section>
+    <section id="orders" hidden>
+      <div class="sectionTitle"><h2>我的预约</h2><button class="outline" id="reload"><i data-icon="refresh"></i>刷新</button></div>
+      <div id="tabs"></div><div id="records" aria-live="polite"></div>
+    </section>
+    <footer>青禾门诊 · 本地演示　仅使用模拟就诊信息，不提供医学诊断</footer>
+  </main>
+  <dialog id="panel" aria-labelledby="panelTitle">
+    <div class="dialogHead"><h2 id="panelTitle"></h2><button id="close" aria-label="关闭"><i data-icon="close"></i></button></div>
+    <div id="content"></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
