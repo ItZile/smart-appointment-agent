@@ -1,5 +1,7 @@
 # Smart Appointment Agent
 
+**[在线体验青禾门诊（免登录）](https://qinghe-appointment.earnedcacao7.chatgpt.site/)**　试试输入“明天上午内科”，再选择时段、确认或取消预约。在线版在浏览器内模拟查号和预约，不调用 Java 后端或大模型。
+
 智能预约与导诊系统，支持自然语言查号、用户确认占号、限时预约和到期回收。模型只能查询排期，用户可以直接通过预约 API 完成交易。
 
 **Java 17 · Spring Boot 3.5 · Spring AI · MyBatis-Plus · MySQL 8 · Redis · Kafka**
