@@ -2,7 +2,6 @@ package com.itzile.demo2.booking.service.impl;
 
 import com.itzile.demo2.booking.domain.AppointmentStatus;
 import com.itzile.demo2.booking.dto.GrabResult;
-import com.itzile.demo2.booking.dto.ScheduleCandidate;
 import com.itzile.demo2.booking.mapper.AppointmentMapper;
 import com.itzile.demo2.booking.mapper.ScheduleMapper;
 import com.itzile.demo2.common.exception.BizException;
@@ -59,17 +58,23 @@ public class BookingTransactions {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public GrabResult hold(Long userId, Long sid, String key, int source, String no, ScheduleCandidate expected) {
+    public GrabResult hold(Long userId, Long sid, String key, int source, String no, String previewVersion) {
         var slot = schedules.lockSlot(sid);
-        if (slot == null) throw new BizException(ResultCode.PARAM_ERROR, "排期不存在");
         var prior = replay(userId, sid, key);
         if (prior != null) return prior;
-        if (expected != null && (!sid.equals(expected.getScheduleId()) || !schedules.matchesSelection(expected))) {
-            throw new BizException(ResultCode.SELECTION_INVALID);
+        if (slot == null) {
+            if (previewVersion != null) throw new BizException(ResultCode.SELECTION_INVALID);
+            throw new BizException(ResultCode.PARAM_ERROR, "排期不存在");
         }
+        Boolean valid = schedules.lockAndCheckSelection(sid, previewVersion);
+        if (valid == null && previewVersion == null) throw new IllegalStateException("排期关联的医生或科室缺失");
+        if (!Boolean.TRUE.equals(valid)) throw new BizException(ResultCode.SELECTION_INVALID);
         var now = orders.databaseTime();
         if (orders.occupied(userId, sid)) throw new BizException(ResultCode.DUPLICATE_REQUEST);
-        if (!slot.isAfter(now)) throw new BizException(ResultCode.PARAM_ERROR, "该时段已经开始");
+        if (!slot.isAfter(now)) {
+            if (previewVersion != null) throw new BizException(ResultCode.SELECTION_INVALID);
+            throw new BizException(ResultCode.PARAM_ERROR, "该时段已经开始");
+        }
         if (schedules.decreaseStock(sid) != 1) throw new BizException(ResultCode.SOLD_OUT);
 
         var deadline = now.plusMinutes(props.getConfirmTimeoutMinutes());

@@ -52,7 +52,8 @@ public class SlotAdmission {
                 long result = execute(sid,"reserve",uid,key,no,"");
                 if (result == -2) {
                     Integer left = schedules.remaining(sid);
-                    if (left == null) throw new BizException(ResultCode.PARAM_ERROR,"排期不存在");
+                    // 排期删除也可能有历史请求待重放，由占号事务统一判断版本失效或参数错误。
+                    if (left == null) return Permit.CHECK_DB;
                     result = execute(sid,"reserve",uid,key,no,left.toString());
                 }
                 return result == 1 ? Permit.RESERVED : Permit.CHECK_DB;

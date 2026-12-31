@@ -39,4 +39,7 @@ public class ScheduleCandidate {
 
     /** 余量 = total_slots - booked_slots */
     private Integer remain;
+
+    /** 仅用于校验预约条件是否发生变化，不能代替 Agent 确认凭证。 */
+    private String previewVersion;
 }

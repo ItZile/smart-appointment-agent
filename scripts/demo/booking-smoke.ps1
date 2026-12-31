@@ -13,14 +13,16 @@ $slot = $rows.data | Where-Object { $_.slotStart -like "*09:00*" } | Select-Obje
 if (-not $slot.scheduleId) { throw 'Missing demo schedule. Import docker/demo-schedule.sql into the local demo database.' }
 $clinicPage = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/"
 if ($clinicPage.Content -notmatch 'clinic.js') { throw 'Missing clinic UI' }
-foreach ($asset in 'clinic.js','avatars.js','clinic.css','logo.svg','assistant.svg') {
+foreach ($asset in 'clinic.js','avatars.js','hold.js','intent.js','clinic.css','logo.svg','assistant.svg') {
     $resource = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/clinic/$asset"
     if ($resource.RawContentLength -le 0) { throw "Empty clinic asset $asset" }
 }
 $directory = Invoke-RestMethod -Uri "$base/clinic/doctors?date=$tomorrow"
 if ($directory.data.scheduleId -notcontains $slot.scheduleId) { throw 'Clinic schedule mismatch' }
 $headers['Idempotency-Key'] = [guid]::NewGuid().ToString()
-$body = @{ scheduleId = $slot.scheduleId } | ConvertTo-Json -Compress
+$preview = $directory.data | Where-Object { $_.scheduleId -eq $slot.scheduleId } | Select-Object -First 1
+if (-not $preview.previewVersion) { throw 'Missing preview version' }
+$body = @{ scheduleId = $slot.scheduleId; previewVersion = $preview.previewVersion } | ConvertTo-Json -Compress
 $held = Invoke-RestMethod -Method Post -Uri "$base/booking/grab" -Headers $headers -ContentType 'application/json' -Body $body
 if ($held.data.status -ne 'PENDING' -or -not $held.data.appointmentNo) { throw "Grab failed: $($held.code)" }
 $order = "$base/booking/appointments/$($held.data.appointmentNo)"

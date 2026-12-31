@@ -38,7 +38,11 @@ public interface BookingService {
 
     GrabResult lookup(Long userId, String requestKey);
 
-    GrabResult grab(Long userId, Long scheduleId, String requestKey, int source);
+    default GrabResult grab(Long userId, Long scheduleId, String requestKey, int source) {
+        return grab(userId, scheduleId, requestKey, source, null);
+    }
+
+    GrabResult grab(Long userId, Long scheduleId, String requestKey, int source, String previewVersion);
 
     GrabResult grabSelected(Long userId, ScheduleCandidate expected, String requestKey);
 

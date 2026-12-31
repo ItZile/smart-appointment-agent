@@ -18,19 +18,34 @@ import java.util.List;
 @Mapper
 public interface ScheduleMapper extends BaseMapper<Schedule> {
 
+    String ACTIVE_DOCTOR = """
+            d.consult_status=1 AND d.deleted_at='1970-01-01 00:00:00.000'
+            AND dp.status=1 AND dp.id=d.department_id
+            """;
+
+    // 页面与 Agent 共用同一快照。余号和更新时间随库存变化，不属于用户核对的预约条件。
+    String PREVIEW_VERSION = """
+            SHA2(JSON_ARRAY(s.id, s.doctor_id, s.department_id, d.doctor_name, dp.dept_name,
+                            dp.location, s.work_date, s.time_period, s.slot_start, s.slot_end, s.price), 256)
+            """;
+
     record ClinicRow(long doctorId, String doctorName, int title, String specialty, String deptName,
                      String location, Long scheduleId, String slotStart, BigDecimal price,
-                     Integer remain) {}
+                     Integer remain, String previewVersion) {}
 
     // 保留当天没有排班的医生，区分未排班与已约满。
     @Select("""
             SELECT d.id, d.doctor_name, d.title, d.specialty, dp.dept_name, dp.location,
                    s.id AS schedule_id, DATE_FORMAT(s.slot_start, '%Y-%m-%dT%H:%i:%s') AS slot_start,
-                   s.price, CASE WHEN s.status=3 THEN 0 ELSE s.total_slots - s.booked_slots END AS remain
+                   s.price, CASE WHEN s.status=3 THEN 0 ELSE s.total_slots - s.booked_slots END AS remain,
+                   CASE WHEN s.id IS NOT NULL THEN
+            """ + PREVIEW_VERSION + """
+                   END AS previewVersion
               FROM t_doctor d JOIN t_department dp ON dp.id=d.department_id
               LEFT JOIN t_schedule s ON s.doctor_id=d.id AND s.department_id=dp.id
                AND s.work_date=#{day} AND s.status IN (1,3) AND s.slot_start>NOW(3)
-             WHERE d.consult_status=1 AND dp.status=1 AND d.deleted_at='1970-01-01 00:00:00.000'
+             WHERE
+            """ + ACTIVE_DOCTOR + """
              ORDER BY d.id,s.slot_start
             """)
     List<ClinicRow> clinic(@Param("day") LocalDate day);
@@ -41,7 +56,14 @@ public interface ScheduleMapper extends BaseMapper<Schedule> {
     // 仅在同一快照确认已满、无重放、无本人占号时，才跳过写事务。
     @Select("""
             SELECT EXISTS(
-              SELECT 1 FROM t_schedule s WHERE s.id=#{sid} AND s.status=1
+              SELECT 1 FROM t_schedule s
+              JOIN t_doctor d ON d.id=s.doctor_id
+              JOIN t_department dp ON dp.id=s.department_id
+              WHERE s.id=#{sid} AND s.status=1 AND
+            """ + ACTIVE_DOCTOR + """
+                AND (#{version} IS NULL OR
+            """ + PREVIEW_VERSION + """
+                     = #{version})
                 AND s.slot_start>NOW(3) AND s.booked_slots>=s.total_slots
                 AND NOT EXISTS(SELECT 1 FROM t_appointment a
                   WHERE a.user_id=#{uid} AND a.idempotency_key=#{key})
@@ -49,23 +71,27 @@ public interface ScheduleMapper extends BaseMapper<Schedule> {
                   WHERE a.user_id=#{uid} AND a.schedule_id=s.id
                     AND a.deleted_at='1970-01-01 00:00:00.000'))
             """)
-    boolean definitelyFull(@Param("sid") Long sid, @Param("uid") Long uid, @Param("key") String key);
+    boolean definitelyFull(@Param("sid") Long sid, @Param("uid") Long uid, @Param("key") String key,
+                           @Param("version") String version);
 
     @Select("SELECT slot_start FROM t_schedule WHERE id=#{sid} FOR UPDATE")
     java.time.LocalDateTime lockSlot(Long sid);
 
-    // 排期已加行锁。共享锁防止核对后、写订单快照前医生或科室改名。
+    // 先取得排期行锁，再对医生、科室加共享锁直到事务结束。旧请求不带版本也要验证出诊资格。
     @Select("""
-            SELECT COUNT(*) FROM t_schedule s
+            SELECT
+            """ + ACTIVE_DOCTOR + """
+                AND (#{version} IS NULL OR
+                     (s.status IN (1,3) AND s.slot_start>NOW(3) AND
+            """ + PREVIEW_VERSION + """
+                      = #{version})) AS valid
+            FROM t_schedule s
             JOIN t_doctor d ON d.id=s.doctor_id
             JOIN t_department dp ON dp.id=s.department_id
-            WHERE s.id=#{scheduleId} AND s.doctor_id=#{doctorId} AND s.department_id=#{departmentId}
-              AND d.doctor_name=#{doctorName} AND dp.dept_name=#{deptName}
-              AND s.work_date=#{visitDate} AND s.time_period=#{timePeriod}
-              AND s.slot_start=#{slotStart} AND s.price=#{price}
+            WHERE s.id=#{sid}
             FOR SHARE
             """)
-    boolean matchesSelection(ScheduleCandidate candidate);
+    Boolean lockAndCheckSelection(@Param("sid") Long sid, @Param("version") String version);
 
     @Update("UPDATE t_schedule SET booked_slots=booked_slots-1 WHERE id=#{sid} AND booked_slots>0")
     int restoreStock(Long sid);
@@ -102,11 +128,15 @@ public interface ScheduleMapper extends BaseMapper<Schedule> {
                    s.work_date                   AS visitDate,
                    s.time_period                 AS timePeriod,
                    s.slot_start                  AS slotStart,
-                   (s.total_slots - s.booked_slots) AS remain
+                   (s.total_slots - s.booked_slots) AS remain,
+            """ + PREVIEW_VERSION + """
+                   AS previewVersion
               FROM t_schedule s
               JOIN t_doctor d     ON d.id = s.doctor_id
               JOIN t_department dp ON dp.id = s.department_id
-             WHERE s.status = 1 AND s.slot_start > NOW(3)
+             WHERE
+            """ + ACTIVE_DOCTOR + """
+               AND s.status = 1 AND s.slot_start > NOW(3)
                AND s.booked_slots < s.total_slots
                AND dp.dept_name = #{deptName}
                AND d.doctor_name = #{doctorName}

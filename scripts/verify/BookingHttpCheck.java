@@ -125,10 +125,35 @@ public class BookingHttpCheck {
         setup(1);
         expect(HttpRequest.newBuilder(URI.create(base+"/grab")).header("X-User-Id","123")
                 .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString("{\"scheduleId\":1}")).build(),401);
-        var req=grab(1,123L);
+        var date=db.queryForObject("SELECT work_date FROM t_schedule WHERE id=1",String.class);
+        var directory=expect(HttpRequest.newBuilder(URI.create(base).resolve("/api/clinic/doctors?date="+date))
+                .timeout(Duration.ofSeconds(10)).GET().build(),0);
+        String version=null;
+        for(var row:directory) {
+            if(row.path("scheduleId").asLong()==1) version=row.path("previewVersion").asText();
+        }
+        require(version!=null && version.matches("[0-9a-f]{64}"),"missing web preview");
+        var payload=json.createObjectNode().put("scheduleId",1).put("previewVersion",version);
+        var req=request("/grab",123).header("Content-Type","application/json")
+                .header("Idempotency-Key","http-1-123")
+                .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build();
         String no=expect(req,0).get("appointmentNo").asText();
         expect(req,429);
         require(redis.hasKey(RedisKeyConst.rateLimitKey("bookingGrab","u:123")),"limiter not active");
+        // 首次成功后页面未收到响应，重试期间排期调价，仍应返回原订单和原成交价格。
+        db.update("UPDATE t_schedule SET price=15 WHERE id=1");
+        try {
+            until(()->!redis.hasKey(RedisKeyConst.rateLimitKey("bookingGrab","u:123")),"rate limit did not expire");
+            var replay=expect(req,0);
+            require(replay.path("replayed").asBoolean() && no.equals(replay.path("appointmentNo").asText()),
+                    "web retry did not recover original order");
+            require(count("SELECT booked_slots FROM t_schedule WHERE id=1")==1
+                    && count("SELECT COUNT(*) FROM t_appointment WHERE appointment_no=? AND amount=0",no)==1
+                    && count("SELECT COUNT(*) FROM t_outbox_event")==1,"web retry changed stock, price or events");
+        } finally {
+            db.update("UPDATE t_schedule SET price=0 WHERE id=1");
+        }
+        System.out.println("CHECK web preview replay after price change booked=1 orders=1 events=1 PASS");
         expect(request("/appointments/"+no,124).build(),1005);
         require(expect(request("/appointments/"+no+"/confirm",123).POST(HttpRequest.BodyPublishers.noBody()).build(),0)
                 .get("status").asText().equals("CONFIRMED"),"confirm");

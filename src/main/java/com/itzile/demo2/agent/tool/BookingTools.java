@@ -127,7 +127,7 @@ public class BookingTools {
         }
         ScheduleCandidate target = candidates.get(0);
         try {
-            var held = bookingService.grab(user.userId(), target.getScheduleId(), key, 3);
+            var held = bookingService.grab(user.userId(), target.getScheduleId(), key, 3, target.getPreviewVersion());
             if (held.replayed()) return describeReplay(held);
             return "已占号，待确认：" + target.getDeptName() + " " + target.getDoctorName()
                     + " " + target.getSlotStart() + "，单号 " + held.appointmentNo()

@@ -97,9 +97,9 @@ async function api(path, body, key) {
 }
 
 // Schedule dates are clinic calendar dates, independent of browser timezone.
-const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
+const currentDate = () => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
 function day(n) {
-  const d = new Date(today+'T00:00:00Z');
+  const d = new Date(currentDate()+'T00:00:00Z');
   d.setUTCDate(d.getUTCDate()+n);
   return d.toISOString().slice(0,10);
 }
@@ -130,8 +130,8 @@ $('prev').onclick=()=>shift(-1);
 $('next').onclick=()=>shift(1);
 $('search').oninput=renderDoctors;
 $('available').onchange=renderDoctors;
-async function query(n) {
-  const rows=await api('/clinic/doctors?date='+day(n));
+async function query(date) {
+  const rows=await api('/clinic/doctors?date='+date);
   const grouped=new Map();
   for(const row of rows){
     if(!grouped.has(row.doctorId)) grouped.set(row.doctorId,{...row,slots:[]});
@@ -144,7 +144,7 @@ async function loadDoctors() {
   dates();
   $('cards').replaceChildren(div('empty','正在查询排班…'));
   try {
-    const data=await query(selected);
+    const data=await query(day(selected));
     if(seq!==requestId) return;
     doctors=data;
     renderDoctors();
@@ -185,20 +185,23 @@ function pick(d) {
     }));
 }
 function preview(slot, selection) {
-  const key=crypto.randomUUID();
+  const hold=createHoldRequest(api,slot,selection);
   const submit=button('确认占号',()=>run(async()=>{
-    let held;
-    if(selection){
-      held=await api('/agent/booking/confirm',selection);
-    }else{
-      try {held=await api('/booking/grab',{scheduleId:slot.scheduleId},key);}
-      catch(e){
-        if(e.code && e.code!==500) throw e;
-        held=await api('/booking/grab/result',undefined,key);
+    try {
+      const held=await hold();
+      await openOrder(held.appointmentNo);
+      loadDoctors();
+    } catch(e) {
+      if(e.code===1007 || e.code===1001) {
+        submit.disabled=true;
+        loadDoctors();
+        content.append(button('重新查号',()=>{
+          panel.close();
+          location.hash='home';
+        },'outline'));
       }
+      throw e;
     }
-    await openOrder(held.appointmentNo);
-    loadDoctors();
   }),'solid');
   show('核对预约信息',div('summary',node('h3','',slot.deptName+' · '+slot.doctorName),
     stamp(slot.slotStart),'挂号费 '+fee(slot)),div('muted','占号后需在倒计时结束前确认预约，超时将自动释放号源。'),
@@ -317,7 +320,7 @@ navigate();
 const thread=div('');
 thread.id='thread';
 thread.setAttribute('role','log');
-let conversationId, local=false, lastDept='', lastDay=1;
+let conversationId, local=false, searchState={};
 function bubble(text,mine=false){
   thread.append(div('bubble'+(mine?' mine':''),text));
   thread.scrollTop=thread.scrollHeight;
@@ -332,28 +335,22 @@ function answerOptions(slots,offerId) {
     thread.append(button(label,()=>run(async()=>{
       if(local){preview(slot);return;}
       const chosen=await api('/agent/booking/select',{conversationId,offerId,scheduleId:slot.scheduleId});
-      preview(chosen.schedule,{conversationId,token:chosen.token,confirmed:true});
+      preview(chosen.schedule,{conversationId,token:chosen.token,requestKey:chosen.requestKey,expiresAt:chosen.expiresAt});
     }),'option'));
   }
   if(slots.length && !local && !offerId) bubble('本次仅查询排期。如需预约，请明确告诉我想挂哪位医生的号。');
   thread.scrollTop=thread.scrollHeight;
 }
 async function localSearch(message){
-  if(message.includes('后天')) lastDay=2;
-  else if(message.includes('明天')) lastDay=1;
-  else if(message.includes('今天')) lastDay=0;
-  const list=await query(lastDay);
-  const doctor=list.find(d=>message.includes(d.doctorName));
-  const dept=list.find(d=>message.includes(d.deptName));
-  lastDept=doctor?.deptName||dept?.deptName||lastDept;
-  if(!lastDept) {
-    bubble('本地查号支持今天、明天或后天。请告诉我科室或医生姓名，例如“明天内科”。');
-    return;
-  }
-  const slots=list.filter(d=>doctor?d.doctorId===doctor.doctorId:d.deptName===lastDept)
-    .flatMap(d=>d.slots).filter(s=>message.includes('上午')?clock(s.slotStart)<'12:00':
-      message.includes('下午')?clock(s.slotStart)>='12:00':true);
-  bubble(day(lastDay)+' '+lastDept+(slots.length?'可约时段如下，请核对日期和医生。':'暂无匹配号源，请更换日期或时段。'));
+  const directory=doctors.length ? doctors : await query(currentDate());
+  const {state,question}=parseClinicIntent(message,searchState,directory,currentDate());
+  searchState=state;
+  if(question) return bubble(question);
+  const {date,deptName,doctorName,period}=state;
+  const list=await query(date);
+  const slots=list.filter(d=>d.deptName===deptName && (!doctorName||d.doctorName===doctorName))
+    .flatMap(d=>d.slots).filter(s=>!period || (period===1)===(clock(s.slotStart)<'12:00'));
+  bubble(date+' '+deptName+['','上午','下午'][period]+(slots.length?'可约时段如下，请核对日期和医生。':'暂无匹配号源，请更换日期或时段。'));
   answerOptions(slots);
 }
 function send(text) {
@@ -390,7 +387,7 @@ function chat(initial='') {
   form.onsubmit=e=>{e.preventDefault();if(!busy){send(input.value);input.value='';}};
   const reset=button('新对话',()=>{
     if(busy) return;
-    conversationId=undefined;lastDept='';lastDay=1;local=false;
+    conversationId=undefined;searchState={};local=false;
     thread.replaceChildren(); chat();
   },'outline');
   show('小禾 · 智能导诊',thread,form,div('between',node('small','','仅用于查号，请勿输入个人隐私。'),reset));

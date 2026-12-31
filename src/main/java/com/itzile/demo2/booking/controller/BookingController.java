@@ -37,7 +37,7 @@ public class BookingController {
                               @RequestHeader(value = "Idempotency-Key", required = false) String key) {
         LoginUser user = UserContext.get();
         if (user == null || user.userId() == null) throw new BizException(ResultCode.UNAUTHORIZED);
-        return R.ok(bookingService.grab(user.userId(), request.getScheduleId(), key, 1));
+        return R.ok(bookingService.grab(user.userId(), request.getScheduleId(), key, 1, request.getPreviewVersion()));
     }
 
     /** 写请求响应丢失时，按本人请求键查询，不重新提交抢号。 */

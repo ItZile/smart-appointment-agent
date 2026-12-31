@@ -152,6 +152,7 @@ public class AgentHttpCheck {
             check(db.queryForObject("SELECT COUNT(*) FROM t_appointment",Integer.class)==0,"unexpected order");
             System.out.println("CHECK auth validation chat history isolation tools schedule=20 empty malformed unknown fallback window=5 orders=0 PASS");
             check(!second.hasNonNull("offerId"),"query must not offer booking");
+            staleSelections(db);
             String path="/api/agent/booking/";
             String session="select-test";
             var offers=reply(10,"挂内科张三明天上午",session,"SCHEDULES");
@@ -185,9 +186,25 @@ public class AgentHttpCheck {
                     db.update("UPDATE t_schedule SET price=15 WHERE id=1");
                     post(uid,path+"confirm",accept,1007);
                 } else if(uid==15) {
+                    var day=db.queryForObject("SELECT work_date FROM t_schedule WHERE id=1",String.class);
+                    String version=clinicDoctor(day).path("previewVersion").asText("");
+                    var web=json.createObjectNode().put("scheduleId",1).put("previewVersion",version);
                     db.update("UPDATE t_schedule SET booked_slots=20 WHERE id=1");
-                    post(uid,path+"confirm",accept,1001);
-                    db.update("UPDATE t_schedule SET booked_slots=0 WHERE id=1");
+                    try {
+                        var full=clinicDoctor(day);
+                        check(full.path("remain").asInt(-1)==0 && version.equals(full.path("previewVersion").asText()),
+                                "remaining stock changed preview version");
+                        post(uid,path+"confirm",accept,1001);
+                        post(301,"/api/booking/grab",web,1001);
+                        // 已满后再调价，提前过滤也不能掩盖用户核对过的条件变更。
+                        db.update("UPDATE t_schedule SET price=16 WHERE id=1");
+                        post(302,"/api/booking/grab",web,1007);
+                        check(db.queryForObject("SELECT booked_slots FROM t_schedule WHERE id=1",Integer.class)==20,
+                                "rejecting stale preview changed full stock");
+                    } finally {
+                        db.update("UPDATE t_schedule SET booked_slots=0,price=15 WHERE id=1");
+                    }
+                    System.out.println("CHECK full preview retained=1001 changed=1007 PASS");
                 } else if(uid==16) {
                     String key=RedisKeyConst.chatMemoryKey("agent:16:"+session);
                     var head=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(redis.opsForList().index(key,0));
@@ -214,6 +231,8 @@ public class AgentHttpCheck {
                     check(rejected.path("code").asInt()==400,"manual grab reused agent key");
                     System.out.println("CHECK lookup=ok manual-key-reuse=400 PASS");
                     Thread.sleep(1100);
+                    // 已占号的同一凭证重试必须优先返回原订单，即使此后已调价。
+                    db.update("UPDATE t_schedule SET price=30 WHERE id=1");
                     var replay=post(uid,path+"confirm",accept,0);
                     check(replay.path("replayed").asBoolean() && replay.path("appointmentNo").asText().equals(no),"retry");
                     check(db.queryForObject("SELECT COUNT(*) FROM t_appointment WHERE user_id=17 AND source=3 AND idempotency_key=?",
@@ -226,6 +245,80 @@ public class AgentHttpCheck {
             System.out.println("CHECK select ownership tamper reset price-change sold-out expiry replay source=3 orders=1 booked=1 PENDING->CONFIRMED PASS");
         } finally {mock.stop(0);}
     }
+
+    /** 同一个排期先从两个入口预览，再改动库内条件。每种请求用不同用户，避免命中一秒限流。 */
+    static void staleSelections(JdbcTemplate db) throws Exception {
+        enum Listing { AVAILABLE, NO_SLOT, HIDDEN }
+        // 仍有号时旧接口不带预览，没有可比快照，不在该场景下建单。
+        record Change(String label,String apply,String undo,Listing listing,int legacyCode) {}
+        var changes=List.of(
+            new Change("price","UPDATE t_schedule SET price=15","UPDATE t_schedule SET price=0",Listing.AVAILABLE,0),
+            new Change("name","UPDATE t_doctor SET doctor_name='张医生'","UPDATE t_doctor SET doctor_name='张三'",Listing.AVAILABLE,0),
+            new Change("time","UPDATE t_schedule SET slot_start=slot_start+INTERVAL 1 SECOND",
+                    "UPDATE t_schedule SET slot_start=slot_start-INTERVAL 1 SECOND",Listing.AVAILABLE,0),
+            new Change("doctor paused","UPDATE t_doctor SET consult_status=2","UPDATE t_doctor SET consult_status=1",Listing.HIDDEN,1007),
+            new Change("doctor deleted","UPDATE t_doctor SET deleted_at=NOW(3)",
+                    "UPDATE t_doctor SET deleted_at='1970-01-01 00:00:00.000'",Listing.HIDDEN,1007),
+            new Change("doctor transferred","UPDATE t_doctor SET department_id=2","UPDATE t_doctor SET department_id=1",Listing.NO_SLOT,1007),
+            new Change("department disabled","UPDATE t_department SET status=0","UPDATE t_department SET status=1",Listing.HIDDEN,1007),
+            new Change("slot disabled","UPDATE t_schedule SET status=2","UPDATE t_schedule SET status=1",Listing.NO_SLOT,1001)
+        );
+        String date=db.queryForObject("SELECT work_date FROM t_schedule WHERE id=1",String.class);
+        String prompt="挂内科张三明天上午";
+        post(20,"/api/booking/grab",json.createObjectNode().put("scheduleId",1).put("previewVersion","invalid"),400);
+        int uid=20;
+        for(var change:changes) {
+            uid++;
+            String cid="change-"+uid;
+            var row=clinicDoctor(date);
+            String version=row.path("previewVersion").asText("");
+            check(row.path("scheduleId").asLong()==1 && !version.isBlank(),"missing initial preview "+change.label());
+            var offers=reply(uid,prompt,cid,"SCHEDULES");
+            var selection=post(uid,"/api/agent/booking/select",json.createObjectNode()
+                    .put("conversationId",cid).put("offerId",offers.path("offerId").asText()).put("scheduleId",1),0);
+            var confirm=json.createObjectNode().put("conversationId",cid).put("confirmed",true)
+                    .put("token",selection.get("token").asText());
+            check(db.update(change.apply()+" WHERE id=1")==1,"fixture "+change.label());
+            try {
+                var updated=clinicDoctor(date);
+                if(change.listing()!=Listing.AVAILABLE) {
+                    check(updated.isMissingNode()==(change.listing()==Listing.HIDDEN)
+                            && !updated.hasNonNull("scheduleId") && !updated.hasNonNull("previewVersion"),
+                            "unexpected clinic entry "+change.label()+" "+updated);
+                    // 新会话查号，避免改写原会话的确认凭证。
+                    var fresh=reply(uid,prompt,cid+"-fresh","SCHEDULES");
+                    check(fresh.path("schedules").isArray() && fresh.path("schedules").isEmpty() && !fresh.hasNonNull("offerId"),
+                            "agent still offers "+change.label());
+                    post(uid+100,"/api/booking/grab",json.createObjectNode().put("scheduleId",1),change.legacyCode());
+                } else {
+                    String current=updated.path("previewVersion").asText("");
+                    check(updated.path("scheduleId").asLong()==1 && !current.isBlank() && !current.equals(version),
+                            "preview did not change "+change.label());
+                }
+                post(uid+200,"/api/booking/grab",json.createObjectNode()
+                        .put("scheduleId",1).put("previewVersion",version),1007);
+                post(uid,"/api/agent/booking/confirm",confirm,1007);
+                check(db.queryForObject("SELECT booked_slots FROM t_schedule WHERE id=1",Integer.class)==0
+                        && db.queryForObject("SELECT COUNT(*) FROM t_appointment",Integer.class)==0
+                        && db.queryForObject("SELECT COUNT(*) FROM t_outbox_event",Integer.class)==0,
+                        "rejected selection changed stock, orders or events: "+change.label());
+            } finally {
+                db.update(change.undo()+" WHERE id=1");
+            }
+        }
+        System.out.println("CHECK clinic+agent stale previews="+changes.size()+" booked=0 orders=0 events=0 PASS");
+    }
+
+    static JsonNode clinicDoctor(String date) throws Exception {
+        var req=HttpRequest.newBuilder(URI.create(base+"/api/clinic/doctors?date="+date))
+                .timeout(Duration.ofSeconds(10)).GET().build();
+        var response=json.readTree(http.send(req,HttpResponse.BodyHandlers.ofString()).body());
+        check(response.path("code").asInt(-1)==0 && response.path("data").isArray(),"clinic directory");
+        for(var row:response.get("data"))
+            if(row.path("doctorId").asLong()==1) return row;
+        return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
+    }
+
     static JsonNode reply(int user,String msg,String cid,String kind) throws Exception {
         var result=chat(user,msg,cid);
         check(result.path("code").asInt(-1)==0 && result.at("/data/kind").asText().equals(kind),

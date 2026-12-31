@@ -83,18 +83,24 @@ public class BookingServiceImpl implements BookingService {
     }
 
     @Override
-    public GrabResult grab(Long userId, Long scheduleId, String requestKey, int source) {
-        return grab(userId, scheduleId, requestKey, source, null);
+    public GrabResult grab(Long userId, Long scheduleId, String requestKey, int source, String previewVersion) {
+        return doGrab(userId, scheduleId, requestKey == null ? null : normalize(requestKey), source, previewVersion);
     }
 
     @Override
     public GrabResult grabSelected(Long userId, ScheduleCandidate expected, String requestKey) {
-        return grab(userId, expected.getScheduleId(), requestKey, 3, expected);
+        String key = normalizeSelectionOrClientKey(requestKey);
+        if (expected.getPreviewVersion() == null) {
+            // 旧会话的快照缺少版本，只允许重放已提交订单。
+            var prior = transactions.replay(userId, expected.getScheduleId(), key);
+            if (prior != null) return prior;
+            throw new BizException(ResultCode.SELECTION_INVALID);
+        }
+        return doGrab(userId, expected.getScheduleId(), key, 3, expected.getPreviewVersion());
     }
 
-    private GrabResult grab(Long userId, Long scheduleId, String requestKey, int source, ScheduleCandidate expected) {
-        String key = expected != null ? normalizeSelectionOrClientKey(requestKey)
-                : requestKey == null ? UUID.randomUUID().toString() : normalize(requestKey);
+    private GrabResult doGrab(Long userId, Long scheduleId, String requestKey, int source, String previewVersion) {
+        String key = requestKey == null ? UUID.randomUUID().toString() : requestKey;
         if (props.getAdmission() == Admission.MYSQL && requestKey != null) {
             var prior = transactions.replay(userId, scheduleId, key);
             if (prior != null) return prior;
@@ -105,10 +111,10 @@ public class BookingServiceImpl implements BookingService {
         GrabResult result;
         try {
             if ((props.getAdmission() == Admission.READ_FIRST || permit == Permit.CHECK_DB
-                    || permit == Permit.DEGRADED) && scheduleMapper.definitelyFull(scheduleId,userId,key)) {
+                    || permit == Permit.DEGRADED) && scheduleMapper.definitelyFull(scheduleId, userId, key, previewVersion)) {
                 throw new BizException(ResultCode.SOLD_OUT);
             }
-            result = transactions.hold(userId, scheduleId, key, source, no, expected);
+            result = transactions.hold(userId, scheduleId, key, source, no, previewVersion);
         } catch (DuplicateKeyException collision) {
             if (permit == Permit.RESERVED) admission.release(scheduleId,userId,no);
             var prior = transactions.replay(userId, scheduleId, key);
