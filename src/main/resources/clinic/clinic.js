@@ -61,8 +61,15 @@ async function run(action) {
   catch (e) { notify(e.message); }
   finally { busy=false; panel.removeAttribute('aria-busy'); }
 }
-$('close').onclick = ()=> { if (!busy) panel.close(); };
-panel.oncancel = e => { if (busy) e.preventDefault(); };
+$('close').onclick = ()=> {
+  if (busy) return;
+  if (dialogChat.busy) resetChat();
+  panel.close();
+};
+panel.oncancel = e => {
+  if (busy) e.preventDefault();
+  else if (dialogChat.busy) resetChat();
+};
 $('account').onclick = ()=>show('演示用户',div('summary','测试用户 '+uid,'当前为本地演示环境。仅使用模拟数据，请勿输入真实个人信息。'),
   button('查看我的预约',goOrders,'solid'));
 
@@ -74,7 +81,7 @@ async function identity() {
   if (!token) throw Error('无法获取演示身份，请检查 demo 配置。');
   return token;
 }
-async function api(path, body, key) {
+async function api(path, body, key, signal) {
   const headers = {'Content-Type':'application/json'};
   if (key) headers['Idempotency-Key']=key;
   if (!path.startsWith('/clinic/doctors')) {
@@ -83,11 +90,12 @@ async function api(path, body, key) {
   }
   let result;
   try {
+    const deadline=AbortSignal.timeout(path==='/agent/chat'?35000:10000);
     const response = await fetch('/api'+path,{
       method:body ? 'POST':'GET',headers,body:JSON.stringify(body),
-      cache:'no-store',signal:AbortSignal.timeout(path==='/agent/chat'?35000:10000)
+      cache:'no-store',signal:signal ? AbortSignal.any([signal,deadline]) : deadline
     });
-    result = await response.json();
+    result = response.status===429 ? {code:429,msg:'请求过于频繁，请稍后再试。'} : await response.json();
   } catch {
     throw Error('暂时无法获取结果，请检查网络或刷新预约记录。');
   }
@@ -130,8 +138,8 @@ $('prev').onclick=()=>shift(-1);
 $('next').onclick=()=>shift(1);
 $('search').oninput=renderDoctors;
 $('available').onchange=renderDoctors;
-async function query(date) {
-  const rows=await api('/clinic/doctors?date='+date);
+async function query(date,signal) {
+  const rows=await api('/clinic/doctors?date='+date,undefined,undefined,signal);
   const grouped=new Map();
   for(const row of rows){
     if(!grouped.has(row.doctorId)) grouped.set(row.doctorId,{...row,slots:[]});
@@ -313,19 +321,31 @@ function navigate(){
   window.scrollTo(0,0);
 }
 window.addEventListener('hashchange',navigate);
-panel.onclose=()=>{content.replaceChildren();if(!$('orders').hidden)loadOrders();};
+panel.onclose=()=>{
+  if(panel.open) return;
+  if(dialogChat.busy) resetChat();
+  content.replaceChildren();
+  if(!$('orders').hidden)loadOrders();
+};
 navigate();
 
 // Agent responses can only offer a preview. A second, explicit click authorizes the hold.
 const thread=div('');
 thread.id='thread';
 thread.setAttribute('role','log');
-let conversationId, local=false, searchState={};
+const dialogChat=createClinicChat({
+  ask:(body,signal)=>api('/agent/chat',body,undefined,signal),
+  query,directory:()=>doctors,today:currentDate
+});
+function resetChat() {
+  dialogChat.reset();
+  thread.replaceChildren();
+}
 function bubble(text,mine=false){
   thread.append(div('bubble'+(mine?' mine':''),text));
   thread.scrollTop=thread.scrollHeight;
 }
-function answerOptions(slots,offerId) {
+function answerOptions({schedules:slots=[],offerId,conversationId,local}) {
   for(const slot of slots) {
     const label=slot.deptName+' · '+slot.doctorName+'　'+stamp(slot.slotStart)+'　余 '+slot.remain+' 个';
     if(!local && !offerId){
@@ -341,42 +361,29 @@ function answerOptions(slots,offerId) {
   if(slots.length && !local && !offerId) bubble('本次仅查询排期。如需预约，请明确告诉我想挂哪位医生的号。');
   thread.scrollTop=thread.scrollHeight;
 }
-async function localSearch(message){
-  const directory=doctors.length ? doctors : await query(currentDate());
-  const {state,question}=parseClinicIntent(message,searchState,directory,currentDate());
-  searchState=state;
-  if(question) return bubble(question);
-  const {date,deptName,doctorName,period}=state;
-  const list=await query(date);
-  const slots=list.filter(d=>d.deptName===deptName && (!doctorName||d.doctorName===doctorName))
-    .flatMap(d=>d.slots).filter(s=>!period || (period===1)===(clock(s.slotStart)<'12:00'));
-  bubble(date+' '+deptName+['','上午','下午'][period]+(slots.length?'可约时段如下，请核对日期和医生。':'暂无匹配号源，请更换日期或时段。'));
-  answerOptions(slots);
-}
-function send(text) {
+async function send(text,form) {
   const message=text.trim();
-  if(!message||busy) return;
-  run(async()=>{
-    thread.querySelectorAll('button').forEach(b=>b.disabled=true);
-    bubble(message,true);
-    const pending=div('muted','正在查询…');
-    thread.append(pending);
-    thread.scrollTop=thread.scrollHeight;
-    try {
-      if(!local){
-        const r=await api('/agent/chat',{message,conversationId});
-        conversationId=r.conversationId;
-        if(r.kind!=='UNAVAILABLE'){
-          bubble(r.answer||'请选择排期');
-          answerOptions(r.schedules||[],r.offerId);
-          return;
-        }
-        local=true;
-        bubble('模型当前不可用，已切换到本地关键词查号。');
-      }
-      await localSearch(message);
-    }finally{pending.remove();}
-  });
+  if(!message||busy||dialogChat.busy) return;
+  // A slow model must not disable close, manual scheduling or a new conversation.
+  const submit=form.querySelector('button');
+  form.setAttribute('aria-busy','true');
+  submit.disabled=true;
+  thread.querySelectorAll('button').forEach(b=>b.disabled=true);
+  bubble(message,true);
+  const pending=div('muted','正在查询…');
+  thread.append(pending);
+  thread.scrollTop=thread.scrollHeight;
+  try {
+    const reply=await dialogChat.send(message);
+    if(!reply||!form.isConnected||!panel.open) return;
+    if(reply.notice) bubble(reply.notice);
+    bubble(reply.answer);
+    answerOptions(reply);
+  } finally {
+    pending.remove();
+    form.removeAttribute('aria-busy');
+    submit.disabled=false;
+  }
 }
 function chat(initial='') {
   if(!thread.childNodes.length) bubble('您好，我是小禾。请告诉我想预约的科室、医生和时间。');
@@ -384,15 +391,26 @@ function chat(initial='') {
   form.id='chatForm';
   const input=form.querySelector('input');
   input.value='';
-  form.onsubmit=e=>{e.preventDefault();if(!busy){send(input.value);input.value='';}};
+  form.onsubmit=e=>{e.preventDefault();if(!busy&&!dialogChat.busy){send(input.value,form);input.value='';}};
   const reset=button('新对话',()=>{
     if(busy) return;
-    conversationId=undefined;searchState={};local=false;
-    thread.replaceChildren(); chat();
+    resetChat();
+    chat();
   },'outline');
-  show('小禾 · 智能导诊',thread,form,div('between',node('small','','仅用于查号，请勿输入个人隐私。'),reset));
+  const manual=button('手动查号',()=>{
+    if(busy) return;
+    if(dialogChat.busy) resetChat();
+    panel.close();
+    const focusSearch=()=>$('search').focus();
+    if(!$('home').hidden) focusSearch();
+    else {
+      window.addEventListener('hashchange',focusSearch,{once:true});
+      location.hash='home';
+    }
+  },'outline');
+  show('小禾 · 智能导诊',thread,form,div('between',node('small','','请勿输入个人隐私。'),manual,reset));
   thread.scrollTop=thread.scrollHeight;
-  if(initial) send(initial);
+  if(initial) send(initial,form);
   else input.focus();
 }
 $('ask').onsubmit=e=>{e.preventDefault();const input=e.target.querySelector('input');chat(input.value);input.value='';};

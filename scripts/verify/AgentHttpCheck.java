@@ -2,6 +2,7 @@ import com.fasterxml.jackson.databind.*;
 import com.itzile.demo2.Demo2Application;
 import com.itzile.demo2.infra.security.JwtTokenProvider;
 import com.itzile.demo2.common.constant.RedisKeyConst;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import com.sun.net.httpserver.HttpServer;
 import org.springframework.boot.SpringApplication;
@@ -12,7 +13,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.*;
 
 /** 仅模型 HTTP 服务为本地替身，应用、鉴权、Spring AI、Redis、MySQL 均走真实实现。 */
 public class AgentHttpCheck {
@@ -28,7 +29,10 @@ public class AgentHttpCheck {
     static String env(String key) {return Objects.requireNonNull(System.getenv(key),key);}
     public static void main(String[] args) throws Exception {
         boolean enabled=args.length==0 || !args[0].equals("disabled");
+        var isolation=args.length>0 && args[0].equals("isolation") ? new Isolation() : null;
+        String database=isolation==null ? "demo2_agent_test" : "demo2_isolation_test";
         HttpServer mock=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        if(isolation!=null) mock.setExecutor(isolation.providers);
         mock.createContext("/v1/chat/completions",exchange->{
             try(exchange) {
                 if(!"Bearer local-test".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
@@ -39,6 +43,7 @@ public class AgentHttpCheck {
                 calls.add(body);
                 var messages=body.get("messages");
                 var prompt=messages.get(messages.size()-1).path("content").asText();
+                if(isolation!=null) isolation.awaitRelease(prompt);
                 if(prompt.equals("offline")) {
                     exchange.sendResponseHeaders(503,-1);
                     return;
@@ -72,11 +77,10 @@ public class AgentHttpCheck {
                 exchange.getResponseBody().write(bytes);
             }
         });
-        mock.start();
-        try(var ctx=(ServletWebServerApplicationContext)SpringApplication.run(Demo2Application.class,
+        var options=new ArrayList<>(List.of(
                 "--spring.profiles.active=demo","--server.address=127.0.0.1","--server.port=0",
                 "--spring.datasource.url=jdbc:mysql://127.0.0.1:"+Integer.parseInt(env("DEMO2_TEST_PORT"))
-                    +"/demo2_agent_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai",
+                    +"/"+database+"?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai",
                 "--spring.datasource.username=root","--spring.datasource.password="+env("DEMO2_TEST_PASSWORD"),
                 "--spring.data.redis.host=127.0.0.1","--spring.data.redis.port="+Integer.parseInt(env("DEMO2_TEST_REDIS_PORT")),
                 "--spring.data.redis.password="+env("DEMO2_TEST_REDIS_PASSWORD"),
@@ -85,7 +89,15 @@ public class AgentHttpCheck {
                 "--spring.kafka.admin.auto-create=false","--demo2.agent.enabled="+enabled,
                 "--spring.ai.openai.base-url=http://127.0.0.1:"+mock.getAddress().getPort()+"/v1",
                 "--spring.ai.openai.api-key=local-test","--spring.ai.openai.chat.options.model=test-model",
-                "--logging.level.root=WARN","--logging.level.com.itzile.demo2=WARN")) {
+                "--logging.level.root=WARN","--logging.level.com.itzile.demo2=WARN"));
+        if(isolation!=null) options.addAll(List.of(
+                "--spring.data.redis.database=4",
+                "--server.tomcat.threads.max=2","--server.tomcat.threads.min-spare=2",
+                "--demo2.agent.max-concurrent=2","--demo2.agent.model-timeout-ms=3000",
+                "--demo2.agent.read-timeout-ms=10000","--demo2.agent.breaker-window=2",
+                "--demo2.agent.open-wait-ms="+Isolation.OPEN_WAIT_MS));
+        mock.start();
+        try(var ctx=(ServletWebServerApplicationContext)SpringApplication.run(Demo2Application.class,options.toArray(String[]::new))) {
             base="http://127.0.0.1:"+ctx.getWebServer().getPort();
             jwt=ctx.getBean(JwtTokenProvider.class);
             if(!enabled) {
@@ -103,6 +115,10 @@ public class AgentHttpCheck {
             check(chat(0,"test",null).path("code").asInt()==401,"login");
             check(chat(1,"  ",null).path("code").asInt()==400,"validation");
             check(calls.isEmpty(),"unexpected model call");
+            if(isolation!=null) {
+                isolation.verify(db,ctx.getBean(StringRedisTemplate.class),ctx.getBean(MeterRegistry.class));
+                return;
+            }
             var first=reply(1,"想查内科张三医生的号",null,"CLARIFY");
             String cid=first.path("conversationId").asText();
             check(!cid.isBlank(),"conversation id");
@@ -243,7 +259,99 @@ public class AgentHttpCheck {
                 }
             }
             System.out.println("CHECK select ownership tamper reset price-change sold-out expiry replay source=3 orders=1 booked=1 PENDING->CONFIRMED PASS");
-        } finally {mock.stop(0);}
+        } finally {
+            mock.stop(0);
+            if(isolation!=null) isolation.providers.shutdownNow();
+        }
+    }
+
+    /** isolation 模式使用独立空库。模型和 Tomcat 的并发上限都设为 2，替身保留第三个线程以检测额外调用。 */
+    static final class Isolation {
+        static final int OPEN_WAIT_MS=2000;
+        final ExecutorService providers=Executors.newFixedThreadPool(3);
+        final CountDownLatch blocked=new CountDownLatch(2), release=new CountDownLatch(1);
+        final CountDownLatch probing=new CountDownLatch(1), recover=new CountDownLatch(1);
+
+        void awaitRelease(String prompt) throws java.io.IOException {
+            boolean slow=prompt.equals("slow");
+            if(!slow && !prompt.equals("probe")) return;
+            (slow?blocked:probing).countDown();
+            try {
+                if(!(slow?release:recover).await(15,TimeUnit.SECONDS)) throw new java.io.IOException("mock gate timeout");
+            } catch(InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new java.io.IOException(ex);
+            }
+        }
+
+        void unavailable(int user,String message,String cid) throws Exception {
+            var fallback=reply(user,message,cid,"UNAVAILABLE");
+            check(cid.equals(fallback.path("conversationId").asText()) && !fallback.hasNonNull("offerId")
+                    && fallback.path("schedules").isEmpty(),"fallback lost conversation or offered an appointment");
+        }
+
+        double count(MeterRegistry meters,String outcome) {
+            return meters.get("agent.chat.requests").tag("outcome",outcome).counter().count();
+        }
+
+        void verify(JdbcTemplate db,StringRedisTemplate redis,MeterRegistry meters) throws Exception {
+            String date=db.queryForObject("SELECT work_date FROM t_schedule WHERE id=1",String.class);
+            String version=clinicDoctor(date).path("previewVersion").asText("");
+            check(!version.isBlank(),"missing manual preview");
+            var clients=Executors.newFixedThreadPool(2);
+            try {
+                var a=clients.submit(()->{unavailable(51,"slow","slow-a"); return null;});
+                var b=clients.submit(()->{unavailable(52,"slow","slow-b"); return null;});
+                check(blocked.await(8,TimeUnit.SECONDS),"two simultaneous upstream calls required");
+                long start=System.nanoTime();
+                unavailable(53,"excess","busy");
+                long rejectMs=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
+                check(rejectMs<1500 && count(meters,"busy")==1 && calls.size()==2,"slow or forwarded overload: "+rejectMs);
+
+                // 两次慢调用都未返回时，手动预约仍能完成事务。只断言事件顺序，不使用机器相关的抢号延迟阈值。
+                var held=post(54,"/api/booking/grab",json.createObjectNode()
+                        .put("scheduleId",1).put("previewVersion",version),0);
+                check("PENDING".equals(held.path("status").asText()) && !a.isDone() && !b.isDone(),
+                        "manual hold blocked behind model calls");
+                var cancelled=post(54,"/api/booking/appointments/"+held.path("appointmentNo").asText()+"/cancel",
+                        json.createObjectNode(),0);
+                check("CANCELLED".equals(cancelled.path("status").asText()) &&
+                        db.queryForObject("SELECT booked_slots FROM t_schedule WHERE id=1",Integer.class)==0,
+                        "manual cancellation failed to restore stock");
+
+                a.get(6,TimeUnit.SECONDS);
+                b.get(6,TimeUnit.SECONDS);
+                var active=meters.get("agent.model.active").gauge();
+                check(count(meters,"timeout")==2 && active.value()==2,"timeouts must not free blocked workers");
+                release.countDown();
+                long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                while(active.value()!=0 && System.nanoTime()<end) Thread.sleep(10);
+                check(active.value()==0,"upstream workers still busy after releasing the mock");
+                unavailable(55,"skip","open");
+                check(count(meters,"open")==1 && calls.size()==2,"open circuit contacted model");
+                for(String scope:List.of("agent:51:slow-a","agent:52:slow-b","agent:53:busy","agent:55:open"))
+                    check(!redis.hasKey(RedisKeyConst.chatMemoryKey(scope)),"fallback changed history for "+scope);
+                System.out.println("CHECK model active=2 busy=1 rejectMs="+rejectMs+
+                        " manual=PENDING->CANCELLED timeout=2 late_commits=0 open=1 PASS");
+
+                Thread.sleep(OPEN_WAIT_MS+100);
+                var probe=clients.submit(()->reply(51,"probe","slow-a","CHAT"));
+                check(probing.await(5,TimeUnit.SECONDS),"missing half-open probe");
+                unavailable(56,"skip","half-open");
+                check(count(meters,"open")==2 && calls.size()==3 && calls.get(2).path("messages").size()==2,
+                        "half-open permitted multiple probes or retained a timed-out turn");
+                recover.countDown();
+                probe.get(5,TimeUnit.SECONDS);
+                reply(51,"back","slow-a","CHAT");
+                check(count(meters,"success")==2 && calls.size()==4 && calls.get(3).path("messages").size()==4,
+                        "probe failed to restore dialogue");
+                System.out.println("CHECK model half_open_probes=1 recovered=2 upstream_calls=4 PASS");
+            } finally {
+                release.countDown();
+                recover.countDown();
+                clients.shutdownNow();
+            }
+        }
     }
 
     /** 同一个排期先从两个入口预览，再改动库内条件。每种请求用不同用户，避免命中一秒限流。 */

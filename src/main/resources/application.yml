@@ -129,7 +129,11 @@ spring:
 demo2:
   agent:
     enabled: ${AGENT_ENABLED:false}
+    max-concurrent: ${AGENT_MAX_CONCURRENT:8}
+    model-timeout-ms: ${AGENT_MODEL_TIMEOUT_MS:12000}
     read-timeout-ms: ${AGENT_READ_TIMEOUT_MS:15000}
+    breaker-window: ${AGENT_BREAKER_WINDOW:10}
+    open-wait-ms: ${AGENT_OPEN_WAIT_MS:30000}
   # ---- 安全 ----
   security:
     # ★★ 生产必须为 false：true 时允许用客户端自带的 X-User-Id 头当身份，

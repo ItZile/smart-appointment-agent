@@ -11,6 +11,7 @@ import com.itzile.demo2.infra.security.UserContext;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+import java.util.concurrent.CompletionStage;
 
 @RestController
 @RequestMapping("/api/agent")
@@ -20,9 +21,10 @@ public class AgentController {
 
     @PostMapping("/chat")
     @RateLimiter(name="agentChat", limit=12, windowMs=60000)
-    public R<ChatReply> chat(@Valid @RequestBody ChatRequest request) {
+    public CompletionStage<R<ChatReply>> chat(@Valid @RequestBody ChatRequest request) {
         var user = UserContext.get();
         if (user == null || user.userId() == null) throw new BizException(ResultCode.UNAUTHORIZED);
-        return R.ok(chat.reply(user.userId(), request));
+        // 请求线程完成鉴权与限流后交还给 Tomcat，异步任务只使用已核验的用户编号。
+        return chat.reply(user.userId(), request).thenApply(R::ok);
     }
 }

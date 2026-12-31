@@ -40,7 +40,7 @@ jobs:
         run: |
           docker run -d --name test-redis -p 127.0.0.1:6379:6379 redis:7-alpine redis-server --requirepass "$DEMO2_TEST_REDIS_PASSWORD"
           export MYSQL_PWD="$DEMO2_TEST_PASSWORD"
-          for db in demo2_phase2_test demo2_agent_test demo2_http_test; do
+          for db in demo2_phase2_test demo2_agent_test demo2_isolation_test demo2_http_test; do
             sed "s/smart_appointment/$db/g" src/main/resources/sql/schema.sql | mysql -h 127.0.0.1 -u root
           done
       - name: Run JUnit with MySQL, Redis and embedded Kafka
@@ -78,4 +78,5 @@ jobs:
           javac -encoding UTF-8 -proc:none -cp "$cp" -d target/test-classes scripts/verify/{AgentHttpCheck,BookingHttpCheck}.java
           java -Dspring.data.redis.database=1 -cp "$cp" AgentHttpCheck disabled
           java -Dspring.data.redis.database=1 -cp "$cp" AgentHttpCheck
+          java -Dspring.data.redis.database=4 -cp "$cp" AgentHttpCheck isolation
           java -Dspring.data.redis.database=2 -cp "$cp" BookingHttpCheck

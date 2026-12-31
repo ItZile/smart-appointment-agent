@@ -33,6 +33,7 @@ flowchart LR
 | 设计问题 | 实现 |
 | --- | --- |
 | 模型能否直接下单 | 模型只提取本轮查号条件。服务端按登录用户保存候选，用户核对排期后用短时凭证确认占号。 |
+| 模型卡住还能抢号吗 | [对话隔离](docs/09-Agent对话与查号.md#慢模型与交易隔离)使用 Spring MVC 异步响应和独立的有界线程池。过载或超时后可手动查号，迟到的模型回复不会提交会话。 |
 | 核对后排期有变怎么办 | 网页回传排期版本，Agent 使用服务端保存的候选版本。占号事务复核出诊资格、时段和费用，变更时提示重新查号。 |
 | 占号响应丢失怎么办 | 页面先用原请求键查询本人订单，查到后展示原单。暂时查不到时，由用户重试，页面沿用原请求键。 |
 | 热点排期如何防超卖 | 默认 READ_FIRST 提前过滤确定约满的请求。事务内锁定排期、条件扣号，以两个唯一约束分别处理请求重试和重复预约。 |
@@ -112,6 +113,7 @@ Start-Process ./target/agent-demo.html
 | 推进 12 张待确认订单的截止时间 | 回收后 12 名新用户补抢成功，额外一次请求返回约满 |
 | 暂停并恢复消费者、移除到期提醒、模拟事件写入失败 | 117 条已提交事件均已发送，消费凭证 117 条 |
 | Agent 选择与确认 | 变价、过期及跨用户提交被拒绝，重复确认只创建一单 |
+| 模型占满 2 个对话线程，Tomcat 也仅有 2 个请求线程 | 第三个对话降级，手动占号仍在模型超时前完成。两条迟到回复均未写入会话，半开时仅放行一次探测 |
 
 [轮次汇总](scripts/verify/final/http-rounds.csv) · [逐请求样本](scripts/verify/final/http-requests.csv) · [故障断言](scripts/verify/final/checks.txt) · [三种抢号策略对照](docs/06-热点排期抢号对照测试.md)
 
@@ -119,10 +121,10 @@ Start-Process ./target/agent-demo.html
 
 [GitHub Actions 工作流](.github/workflows/verify.yml) 在临时数据库运行 JUnit、Agent 和预约 HTTP 测试。手动复现请使用 [隔离测试环境](scripts/verify/final/README.md)，不要在业务库或演示库运行故障注入。
 
-网页交互规则可用 Node.js 22 或更高版本单独验证，无需安装依赖。测试覆盖关键词导诊中的改口、否定、跨周日期，以及占号响应丢失后的查单与重试。在线体验和本地关键词模式共用导诊规则，启用 Spring AI 后由服务端处理对话。
+网页交互规则可用 Node.js 22 或更高版本单独验证，无需安装依赖。测试覆盖关键词导诊中的改口、否定、跨周日期、模型不可用时的降级，以及占号响应丢失后的查单与重试。在线体验和本地关键词模式共用导诊规则。模型隔离和异常恢复需要运行本地 Java 应用。
 
 ```bash
-node --test scripts/verify/clinic-intent.test.cjs scripts/verify/clinic-hold.test.cjs
+node --test scripts/verify/clinic-intent.test.cjs scripts/verify/clinic-hold.test.cjs scripts/verify/clinic-fallback.test.cjs
 ```
 
 依赖版本、许可声明和演示数据来源见[第三方依赖与来源说明](THIRD_PARTY.md)。

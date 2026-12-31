@@ -21,9 +21,31 @@
 | CHAT | 模型生成的提示或追问 | 展示文本，不据此改变订单状态 |
 | SCHEDULES | 真实数据库查询结果，可能为空 | 展示 schedules，最多 5 条，允许用户自行选择 |
 | CLARIFY | 条件不完整、工具请求不合规或会话更新冲突 | 按 answer 追问或重发 |
-| UNAVAILABLE | 对话关闭、模型异常或空回复 | 使用手动查号入口，保留会话编号 |
+| UNAVAILABLE | 对话关闭、并发已满、模型异常、超时或熔断等 | 本轮未生成新候选，可改用手动查号 |
 
-用户选定具体排期后，客户端按原有流程调用 `POST /api/booking/grab`，传入 scheduleId 和独立幂等键。占号与确认分别执行。模型文本不具备交易权限，实际状态由订单接口返回。旧版 `/api/demo/agent/appointment` 是会占号的演示工具入口。
+Agent 返回可预约候选后，由用户[选择并确认占号](11-Agent确认占号.md)。手动预约则使用 `POST /api/booking/grab` 和排期版本。两种入口都需要用户另行确认预约，实际状态以订单接口为准。
+
+## 慢模型与交易隔离
+
+请求线程完成鉴权、参数校验和用户限流，再将已核验的用户编号交给[对话服务](../src/main/java/com/itzile/demo2/agent/service/AgentChatService.java)。Spring MVC 通过 `CompletionStage` 异步返回，等待模型期间释放 Tomcat 请求线程。[对话线程池](../src/main/java/com/itzile/demo2/agent/service/AgentChatIsolation.java)使用固定线程数和 `SynchronousQueue`，没有空闲线程就立即返回 `UNAVAILABLE`。手动查号、选择候选、占号、确认和取消都不使用该线程池。
+
+| 环境变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| AGENT_MAX_CONCURRENT | 8 | 每个应用实例允许同时处理的对话数，含读取记忆和处理结果的时间 |
+| AGENT_MODEL_TIMEOUT_MS | 12000 | 单次模型调用从开始到返回的最长等待毫秒数，不含 Redis 快照、查库和会话提交 |
+| AGENT_READ_TIMEOUT_MS | 15000 | 底层 HTTP 读取超时，单位为毫秒 |
+| AGENT_BREAKER_WINDOW | 10 | 按调用次数统计的窗口大小，同时也是最小样本数。失败率达到 50% 时熔断 |
+| AGENT_OPEN_WAIT_MS | 30000 | 熔断等待毫秒数，随后只允许一次半开探测。成功后恢复，失败后重新等待 |
+
+计时器与工作线程竞争同一个完成标志。超时胜出时，立即向客户端返回降级结果。底层 HTTP 调用可能继续阻塞，线程在实际返回前仍占用名额，迟到结果不会触发查库或会话提交。HTTP 读取超时限制一次读取的等待时间。不要仅凭接口已返回推断上游调用已取消。
+
+模型异常、空回复和模型超时计入 Resilience4j 熔断器。线程池拒绝、用户限流、Redis 读写异常、排期查询异常不计入模型失败。模型调用不自动重试。模型正常返回但参数不合规时继续按原有规则追问。会话、预约仍共享 Redis 和 MySQL，这组测试仅验证模型变慢时的隔离效果。
+
+本地网页等待模型期间可直接选择“手动查号”。收到 `UNAVAILABLE` 时，页面从当前输入开始做关键词匹配，不复用模型提供的旧条件。点击“新对话”可重新尝试模型。用户限流返回 429，网络异常单独提示，两种情况均不自动重发请求。关闭窗口会放弃本次结果并丢弃正在使用的会话编号，不能据此推断服务端已停止处理。
+
+在受控环境下通过 Micrometer 查看 `agent.model.active` 和 `agent.chat.requests`。前者记录仍在工作的对话线程数，后者按 `outcome` 区分 `success`、`disabled`、`busy`、`timeout`、`open`、`model_error`、`processing_error`。计数从进入对话服务开始，不含鉴权、校验和限流拦截的请求。指标标签不记录消息、用户或会话编号。
+
+按[独立回归说明](../scripts/verify/final/README.md)运行 `AgentHttpCheck isolation`。测试将 Tomcat 和对话工作线程均限制为 2，使用本机模型替身同时阻塞两次调用。此时第三次对话会降级，手动占号仍需在两个模型请求超时前完成。释放阻塞后，测试检查 Redis 无迟到写入，再验证熔断、单次探测和恢复。
 
 ## 模型与数据边界
 

@@ -7,7 +7,6 @@ import com.itzile.demo2.agent.dto.ChatReply;
 import com.itzile.demo2.agent.dto.ChatRequest;
 import com.itzile.demo2.agent.memory.RedisChatMemory;
 import com.itzile.demo2.agent.tool.ScheduleLookup;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import com.itzile.demo2.agent.dto.VisitDraft;
@@ -19,10 +18,10 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
 
 import static com.itzile.demo2.agent.dto.ChatReply.Kind.*;
 
-@Slf4j
 @Service
 public class AgentChatService {
     private static final String PROMPT = """
@@ -40,47 +39,48 @@ public class AgentChatService {
     private final RedisChatMemory memory;
     private final ScheduleLookup lookup;
     private final ObjectMapper json;
+    private final AgentChatIsolation isolation;
 
     public AgentChatService(@Qualifier("triageChatClient") ObjectProvider<ChatClient> clients,
-                            RedisChatMemory memory, ScheduleLookup lookup, ObjectMapper json) {
+                            RedisChatMemory memory, ScheduleLookup lookup, ObjectMapper json,
+                            AgentChatIsolation isolation) {
         this.client = clients.getIfAvailable();
         this.memory = memory;
         this.lookup = lookup;
         this.json = json;
+        this.isolation = isolation;
     }
 
-    public ChatReply reply(Long uid, ChatRequest request) {
+    public CompletionStage<ChatReply> reply(Long uid, ChatRequest request) {
         String cid = request.conversationId() == null ? UUID.randomUUID().toString() : request.conversationId();
-        if (client == null) return unavailable(cid);
+        if (client == null) return isolation.disabled(cid);
         String scope = "agent:" + uid + ":" + cid;
         String input = request.message().strip();
-        try {
+        return isolation.submit(cid, turn -> {
             if (Set.of("重新开始", "重置查询", "取消查询").contains(input)) {
                 memory.resetAgent(scope);
-                return new ChatReply(cid, CHAT, "已清空本次查询条件和对话记录，已有订单不受影响。", List.of(), VisitDraft.EMPTY);
+                turn.success(new ChatReply(cid, CHAT, "已清空本次查询条件和对话记录，已有订单不受影响。", List.of(), VisitDraft.EMPTY));
+                return;
             }
             var before = memory.snapshot(scope);
             var today = LocalDate.now(ScheduleLookup.ZONE);
-            var response = client.prompt().system(PROMPT.formatted(today, before.draft().step()))
-                    .messages(before.messages()).user(input).tools(lookup).call().chatResponse();
-            if (response == null || response.getResult() == null || response.getResult().getOutput() == null)
-                return unavailable(cid);
-            var result = interpret(cid, input, before.draft(), response.getResult().getOutput(), today);
-            if (result.kind() == UNAVAILABLE) return result;
-            if (!memory.commit(scope, before, input, result)) {
-                return new ChatReply(cid, CLARIFY, "会话已更新，本轮条件未保存，请重新发送。", List.of(), null);
-            }
-            return result;
-        } catch (RuntimeException | JsonProcessingException ex) {
-            log.warn("对话处理失败 type={}", ex.getClass().getSimpleName());
-            return unavailable(cid);
-        }
+            turn.invoke(() -> {
+                var response = client.prompt().system(PROMPT.formatted(today, before.draft().step()))
+                        .messages(before.messages()).user(input).tools(lookup).call().chatResponse();
+                return response == null || response.getResult() == null ? null : response.getResult().getOutput();
+            }, output -> {
+                var result = interpret(cid, input, before.draft(), output, today);
+                if (!memory.commit(scope, before, input, result)) {
+                    return new ChatReply(cid, CLARIFY, "会话已更新，本轮条件未保存，请重新发送。", List.of(), null);
+                }
+                return result;
+            });
+        });
     }
 
     private ChatReply interpret(String cid, String input, VisitDraft draft, AssistantMessage output, LocalDate today) {
         if (!output.hasToolCalls()) {
-            var text = output.getText();
-            return text == null || text.isBlank() ? unavailable(cid) : new ChatReply(cid, CHAT, text, List.of(), draft);
+            return new ChatReply(cid, CHAT, output.getText(), List.of(), draft);
         }
         var calls = output.getToolCalls();
         if (calls.size() != 1 || !ScheduleLookup.NAME.equals(calls.get(0).name())) return invalid(cid, draft);
@@ -140,7 +140,4 @@ public class AgentChatService {
         return new ChatReply(cid, CLARIFY, question, List.of(), draft);
     }
 
-    private ChatReply unavailable(String cid) {
-        return new ChatReply(cid, UNAVAILABLE, "智能对话暂不可用，请通过排期查询入口手动选择号源。", List.of(), null);
-    }
 }
